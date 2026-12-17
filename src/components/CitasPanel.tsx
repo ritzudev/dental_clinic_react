@@ -1,6 +1,5 @@
 
 
-
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { Search, CalendarPlus, Loader2 } from 'lucide-react';
@@ -33,9 +32,32 @@ interface Cita {
   motivo_consulta: string;
   descripcion: string;
   estado: string; // 'pendiente', 'confirmada', 'cancelada', 'atendida'
+  plan_consulta_id?: number | null;
   created_at?: string;
   pacientes?: Paciente;
   medicos?: Medico;
+}
+
+interface ConsultaPlanDisponible {
+  id: number;
+  plan_id: number;
+  numero_consulta: number;
+  descripcion: string | null;
+  costo: number;
+  estado: string;
+  tituloPlan: string;
+}
+
+interface DetallePlanCita {
+  id: number;
+  pieza_dental: number | null;
+  nombre_procedimiento: string;
+  categoria_tratamiento: string | null;
+  clasificacion: string | null;
+  material: string | null;
+  precio_unitario: number;
+  cantidad: number;
+  estado: string;
 }
 
 export const CitasPanel: React.FC = () => {
@@ -43,6 +65,11 @@ export const CitasPanel: React.FC = () => {
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [medicos, setMedicos] = useState<Medico[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [consultasPlanDisponibles, setConsultasPlanDisponibles] = useState<ConsultaPlanDisponible[]>([]);
+  const [cargandoConsultasPlan, setCargandoConsultasPlan] = useState(false);
+  const [consultaPlanSeleccionada, setConsultaPlanSeleccionada] = useState<ConsultaPlanDisponible | null>(null);
+  const [detallesPlanCita, setDetallesPlanCita] = useState<DetallePlanCita[]>([]);
+  const [cargandoDetallePlan, setCargandoDetallePlan] = useState(false);
 
   // Filtros
   
@@ -56,6 +83,16 @@ const [filterMedico, setFilterMedico] = useState('todos');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showViewModal, setShowViewModal] = useState(false);
   const [selectedCita, setSelectedCita] = useState<Cita | null>(null);
+
+
+  // Modal para reprogramar una cita
+const [showRescheduleModal, setShowRescheduleModal] = useState(false);
+
+const [rescheduleData, setRescheduleData] = useState({
+  fecha: '',
+  hora: ''
+});
+  
   const [showHistoriaModal, setShowHistoriaModal] = useState(false);
   const [historiaData, setHistoriaData] = useState({
   motivo_consulta: '',
@@ -89,6 +126,7 @@ const [historiaCreadaId, setHistoriaCreadaId] = useState<number | null>(null);
     hora: '',
     motivo_consulta: '',
     descripcion: '',
+    plan_consulta_id: '' as string | number,
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -98,6 +136,157 @@ const [historiaCreadaId, setHistoriaCreadaId] = useState<number | null>(null);
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    let vigente = true;
+
+    const cargarConsultasDisponibles = async () => {
+      if (!newCita.paciente_id) {
+        setConsultasPlanDisponibles([]);
+        setCargandoConsultasPlan(false);
+        return;
+      }
+
+      setCargandoConsultasPlan(true);
+      setNewCita((actual) => ({ ...actual, plan_consulta_id: '' }));
+
+      try {
+        const pacienteId = Number(newCita.paciente_id);
+        const { data: planes, error: planesError } = await supabase
+          .from('planes_tratamiento')
+          .select('id, titulo, estado')
+          .eq('paciente_id', pacienteId)
+          .order('id', { ascending: false });
+
+        if (planesError) throw planesError;
+
+        const planesActivos = (planes || []).filter((plan: any) => {
+          const estado = String(plan.estado || '').toLowerCase();
+          return !['completado', 'completada', 'cancelado', 'cancelada', 'anulado', 'anulada'].includes(estado);
+        });
+
+        const idsPlanes = planesActivos.map((plan: any) => Number(plan.id));
+        if (idsPlanes.length === 0) {
+          if (vigente) setConsultasPlanDisponibles([]);
+          return;
+        }
+
+        const { data: sesiones, error: sesionesError } = await supabase
+          .from('plan_consultas')
+          .select('id, plan_id, numero_consulta, descripcion, costo, estado')
+          .in('plan_id', idsPlanes)
+          .order('numero_consulta', { ascending: true });
+
+        if (sesionesError) throw sesionesError;
+
+        const sesionesActivas = (sesiones || []).filter((sesion: any) => {
+          const estado = String(sesion.estado || '').toLowerCase();
+          return !['completada', 'completado', 'realizada', 'realizado', 'cancelada', 'cancelado'].includes(estado);
+        });
+
+        const idsSesiones = sesionesActivas.map((sesion: any) => Number(sesion.id));
+        if (idsSesiones.length === 0) {
+          if (vigente) setConsultasPlanDisponibles([]);
+          return;
+        }
+
+        // Una sesión solo vuelve a estar disponible si su cita vinculada fue cancelada.
+        // Las citas pendientes, confirmadas y atendidas mantienen ocupada la sesión.
+        const { data: citasVinculadas, error: citasVinculadasError } = await supabase
+          .from('citas')
+          .select('plan_consulta_id, estado')
+          .in('plan_consulta_id', idsSesiones);
+
+        if (citasVinculadasError) throw citasVinculadasError;
+
+        const sesionesOcupadas = new Set(
+          (citasVinculadas || [])
+            .filter((cita: any) => !['cancelada', 'cancelado'].includes(String(cita.estado || '').toLowerCase()))
+            .map((cita: any) => Number(cita.plan_consulta_id))
+        );
+
+        const planesPorId = new Map<number, string>(
+          planesActivos.map((plan: any) => [Number(plan.id), String(plan.titulo || 'Plan de tratamiento')])
+        );
+
+        const opciones = sesionesActivas
+          .filter((sesion: any) => !sesionesOcupadas.has(Number(sesion.id)))
+          .map((sesion: any) => ({
+            id: Number(sesion.id),
+            plan_id: Number(sesion.plan_id),
+            numero_consulta: Number(sesion.numero_consulta),
+            descripcion: sesion.descripcion || null,
+            costo: Number(sesion.costo || 0),
+            estado: String(sesion.estado || 'pendiente'),
+            tituloPlan: planesPorId.get(Number(sesion.plan_id)) || 'Plan de tratamiento',
+          }));
+
+        if (vigente) setConsultasPlanDisponibles(opciones);
+      } catch (error: any) {
+        console.error('Error al cargar las consultas del plan:', error);
+        if (vigente) {
+          setConsultasPlanDisponibles([]);
+          toast.error('No se pudieron cargar las consultas del plan. Puedes programar una cita general.');
+        }
+      } finally {
+        if (vigente) setCargandoConsultasPlan(false);
+      }
+    };
+
+    cargarConsultasDisponibles();
+    return () => { vigente = false; };
+  }, [newCita.paciente_id]);
+
+  const cargarDetallePlanDeCita = async (cita: Cita) => {
+    setConsultaPlanSeleccionada(null);
+    setDetallesPlanCita([]);
+
+    if (!cita.plan_consulta_id) return;
+
+    setCargandoDetallePlan(true);
+    try {
+      const { data: sesion, error: sesionError } = await supabase
+        .from('plan_consultas')
+        .select('id, plan_id, numero_consulta, descripcion, costo, estado')
+        .eq('id', cita.plan_consulta_id)
+        .maybeSingle();
+
+      if (sesionError) throw sesionError;
+      if (!sesion) return;
+
+      const { data: plan, error: planError } = await supabase
+        .from('planes_tratamiento')
+        .select('titulo')
+        .eq('id', sesion.plan_id)
+        .maybeSingle();
+
+      if (planError) throw planError;
+
+      const { data: detalles, error: detallesError } = await supabase
+        .from('plan_detalles')
+        .select('id, pieza_dental, nombre_procedimiento, categoria_tratamiento, clasificacion, material, precio_unitario, cantidad, estado')
+        .eq('plan_consulta_id', cita.plan_consulta_id)
+        .order('id', { ascending: true });
+
+      if (detallesError) throw detallesError;
+
+      setConsultaPlanSeleccionada({
+        id: Number(sesion.id),
+        plan_id: Number(sesion.plan_id),
+        numero_consulta: Number(sesion.numero_consulta),
+        descripcion: sesion.descripcion || null,
+        costo: Number(sesion.costo || 0),
+        estado: String(sesion.estado || 'pendiente'),
+        tituloPlan: plan?.titulo || 'Plan de tratamiento',
+      });
+      setDetallesPlanCita((detalles || []) as DetallePlanCita[]);
+    } catch (error) {
+      console.error('Error al cargar el detalle del plan vinculado a la cita:', error);
+      toast.error('No se pudieron cargar los procedimientos planificados de esta cita.');
+    } finally {
+      setCargandoDetallePlan(false);
+    }
+  };
 
   const fetchData = async () => {
     setIsLoading(true);
@@ -191,64 +380,438 @@ const especialidadesDisponibles = useMemo(() => {
 }, [medicos]);
 
 
+// =====================================================
+// VERIFICAR DISPONIBILIDAD DEL MÉDICO
+// =====================================================
 
-  const handleCreateCita = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCita.paciente_id || !newCita.medico_id || !newCita.especialidad || !newCita.fecha || !newCita.hora) {
-      setSubmitError('Todos los campos obligatorios (*) son requeridos.');
+const verificarDisponibilidadCita = async (
+  medicoId: number,
+  fecha: string,
+  hora: string,
+  excluirCitaId?: number
+): Promise<boolean | null> => {
+  try {
+    let query = supabase
+      .from('citas')
+      .select('id, estado')
+      .eq('medico_id', medicoId)
+      .eq('fecha', fecha)
+      .eq('hora', hora);
+
+    // Al reprogramar, no contamos la propia cita como ocupada.
+    if (excluirCitaId !== undefined) {
+      query = query.neq('id', excluirCitaId);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      console.error('Error al comprobar disponibilidad:', error);
+      toast.error('No se pudo comprobar la disponibilidad del médico.');
+      return null;
+    }
+
+    const horarioOcupado = (data || []).some((cita) => {
+      const estado = String(cita.estado || '').toLowerCase();
+      return !['cancelada', 'cancelado'].includes(estado);
+    });
+
+    if (horarioOcupado) {
+      toast.error('No hay horario disponible para este médico.');
+      return false;
+    }
+
+    return true;
+  } catch (error) {
+    console.error('Error inesperado al verificar disponibilidad:', error);
+    toast.error('Ocurrió un error al comprobar el horario.');
+    return null;
+  }
+};
+
+
+
+// =====================================================
+// OBTENER EL DÍA DE LA SEMANA
+// =====================================================
+
+const obtenerDiaSemana = (fecha: string): string | null => {
+  const partes = fecha.split('-').map(Number);
+
+  if (partes.length !== 3 || partes.some((parte) => !Number.isFinite(parte))) {
+    return null;
+  }
+
+  const [anio, mes, dia] = partes;
+  const fechaLocal = new Date(anio, mes - 1, dia);
+
+  if (
+    fechaLocal.getFullYear() !== anio ||
+    fechaLocal.getMonth() !== mes - 1 ||
+    fechaLocal.getDate() !== dia
+  ) {
+    return null;
+  }
+
+  const dias = [
+    'Domingo',
+    'Lunes',
+    'Martes',
+    'Miércoles',
+    'Jueves',
+    'Viernes',
+    'Sábado'
+  ];
+
+  return dias[fechaLocal.getDay()];
+};
+
+
+// =====================================================
+// NORMALIZAR EL NOMBRE DEL DÍA
+// =====================================================
+
+const normalizarDia = (dia: string): string => {
+  return dia
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+};
+
+
+// =====================================================
+// VERIFICAR EL TURNO LABORAL DEL MÉDICO
+// =====================================================
+
+const verificarHorarioLaboralMedico = async (
+  medicoId: number,
+  fecha: string,
+  hora: string
+): Promise<boolean | null> => {
+  try {
+    const diaSeleccionado = obtenerDiaSemana(fecha);
+
+    if (!diaSeleccionado) {
+      toast.error('La fecha seleccionada no es válida.');
+      return null;
+    }
+
+    const { data: horarios, error } = await supabase
+      .from('horarios')
+      .select('dia, hora_inicio, hora_fin')
+      .eq('medico_id', medicoId);
+
+    if (error) {
+      console.error('Error al consultar los horarios:', error);
+      toast.error('No se pudieron comprobar los horarios del médico.');
+      return null;
+    }
+
+    const horariosDelDia = (horarios || []).filter(
+      (horario) =>
+        normalizarDia(horario.dia) === normalizarDia(diaSeleccionado)
+    );
+
+    if (horariosDelDia.length === 0) {
+      return false;
+    }
+
+    const horaEnMinutos = (valor: string): number => {
+      const [horas, minutos] = valor.slice(0, 5).split(':').map(Number);
+      return horas * 60 + minutos;
+    };
+
+    const horaCita = horaEnMinutos(hora);
+
+    return horariosDelDia.some((horario) => {
+      const inicio = horaEnMinutos(horario.hora_inicio);
+      const fin = horaEnMinutos(horario.hora_fin);
+
+      return horaCita >= inicio && horaCita < fin;
+    });
+
+  } catch (error) {
+    console.error('Error al verificar el horario laboral:', error);
+    toast.error('Ocurrió un error al comprobar los horarios.');
+    return null;
+  }
+};
+
+// =====================================================
+// REGISTRAR NUEVA CITA CON VALIDACIÓN DE HORARIO
+// =====================================================
+
+const handleCreateCita = async (e: React.FormEvent) => {
+  e.preventDefault();
+
+  if (
+    !newCita.paciente_id ||
+    !newCita.medico_id ||
+    !newCita.especialidad ||
+    !newCita.fecha ||
+    !newCita.hora
+  ) {
+    setSubmitError('Todos los campos obligatorios (*) son requeridos.');
+    return;
+  }
+
+  setIsSubmitting(true);
+  setSubmitError('');
+  setSubmitMessage('');
+
+  try {
+        // 1. Comprobar que la cita esté dentro del turno laboral del médico.
+    const horarioLaboralValido = await verificarHorarioLaboralMedico(
+      Number(newCita.medico_id),
+      newCita.fecha,
+      newCita.hora
+    );
+
+    if (horarioLaboralValido !== true) {
+
+      if (horarioLaboralValido === false) {
+        const dia = obtenerDiaSemana(newCita.fecha);
+
+        const mensaje = `El médico no tiene un turno configurado para ${dia}, o la hora seleccionada está fuera de sus turnos. Revisa sus horarios.`;
+
+        setSubmitError(mensaje);
+        toast.error(mensaje);
+      }
+
       return;
     }
 
-    setIsSubmitting(true);
-    setSubmitError('');
-    setSubmitMessage('');
+    // 1. Comprobar disponibilidad del médico.
+    const disponible = await verificarDisponibilidadCita(
+      Number(newCita.medico_id),
+      newCita.fecha,
+      newCita.hora
+    );
 
-    try {
-      const { error } = await supabase
-        .from('citas')
-        .insert([
-          {
-            paciente_id: Number(newCita.paciente_id),
-            medico_id: Number(newCita.medico_id),
-            especialidad: newCita.especialidad,
-            fecha: newCita.fecha,
-            hora: newCita.hora,
-            motivo_consulta: newCita.motivo_consulta,
-            descripcion: newCita.descripcion,
-            estado: 'pendiente'
-          }
-        ]);
+    // Si está ocupado o no se pudo consultar,
+    // no permitir continuar con el registro.
+    if (disponible !== true) {
 
-      if (error) {
-        setSubmitError(error.message);
-        return;
+      if (disponible === false) {
+        setSubmitError(
+          'Este médico ya tiene una cita activa en esa fecha y hora. Selecciona otro horario.'
+        );
       }
 
-      setSubmitMessage('¡Cita médica programada exitosamente!');
-      
-      setNewCita({
-        paciente_id: '',
-        medico_id: '',
-        especialidad: '',
-        fecha: '',
-        hora: '',
-        motivo_consulta: '',
-        descripcion: '',
-      });
-
-      await fetchData();
-
-      setTimeout(() => {
-        setShowCreateModal(false);
-        setSubmitMessage('');
-      }, 1500);
-
-    } catch (err) {
-      setSubmitError('Ocurrió un error inesperado al agendar la cita.');
-    } finally {
-      setIsSubmitting(false);
+      return;
     }
-  };
+
+    // 2. Registrar la cita en Supabase.
+    const { error } = await supabase
+      .from('citas')
+      .insert([
+        {
+          paciente_id: Number(newCita.paciente_id),
+          medico_id: Number(newCita.medico_id),
+          especialidad: newCita.especialidad,
+          fecha: newCita.fecha,
+          hora: newCita.hora,
+          motivo_consulta: newCita.motivo_consulta,
+          descripcion: newCita.descripcion,
+          estado: 'pendiente',
+          plan_consulta_id: newCita.plan_consulta_id
+            ? Number(newCita.plan_consulta_id)
+            : null
+        }
+      ]);
+
+    // 3. Manejar errores de Supabase.
+    if (error) {
+
+      // Conflicto detectado por el trigger de Supabase.
+      if (error.code === 'P0001') {
+
+        setSubmitError(
+          'No hay horario disponible para este médico. Selecciona otra hora.'
+        );
+
+        toast.error('No hay horario disponible');
+
+      }
+
+      // La consulta del plan ya tiene una cita activa.
+      else if (
+        error.code === '23505' &&
+        newCita.plan_consulta_id
+      ) {
+
+        setSubmitError(
+          'Esta consulta del plan ya tiene una cita activa. Cierra esta ventana y vuelve a abrirla para actualizar las consultas disponibles.'
+        );
+
+      }
+
+      // Cualquier otro error.
+      else {
+
+        console.error('Error al registrar la cita:', error);
+        setSubmitError(error.message);
+
+      }
+
+      return;
+    }
+
+    // 4. Confirmar el registro exitoso.
+    setSubmitMessage('¡Cita médica programada exitosamente!');
+
+    toast.success('Cita registrada correctamente.');
+
+    // 5. Limpiar formulario.
+    setNewCita({
+      paciente_id: '',
+      medico_id: '',
+      especialidad: '',
+      fecha: '',
+      hora: '',
+      motivo_consulta: '',
+      descripcion: '',
+      plan_consulta_id: '',
+    });
+
+    // 6. Actualizar las citas mostradas.
+    await fetchData();
+
+    // 7. Cerrar modal después de mostrar el mensaje.
+    setTimeout(() => {
+      setShowCreateModal(false);
+      setSubmitMessage('');
+    }, 1500);
+
+  } catch (err) {
+
+    console.error('Error inesperado al agendar cita:', err);
+
+    setSubmitError(
+      'Ocurrió un error inesperado al agendar la cita.'
+    );
+
+  } finally {
+
+    setIsSubmitting(false);
+
+  }
+};
+
+
+
+// Abrir el formulario de reprogramación con los datos actuales.
+const abrirModalReprogramacion = (cita: Cita) => {
+  if (!cita.id) {
+    toast.error('No se pudo identificar la cita.');
+    return;
+  }
+
+  setRescheduleData({
+    fecha: cita.fecha,
+    hora: cita.hora.slice(0, 5)
+  });
+
+  setShowRescheduleModal(true);
+};
+
+
+// Guardar la nueva fecha y hora de la misma cita.
+const guardarReprogramacion = async (e: React.FormEvent) => {
+  e.preventDefault();
+
+  if (!selectedCita || !selectedCita.id) {
+    toast.error('No se pudo identificar la cita.');
+    return;
+  }
+
+  if (!rescheduleData.fecha || !rescheduleData.hora) {
+    toast.error('Selecciona la nueva fecha y hora.');
+    return;
+  }
+
+  const citaId = selectedCita.id;
+
+  setIsSubmitting(true);
+
+  try {
+    // Comprobar que la nueva fecha y hora estén dentro del turno laboral.
+    const horarioLaboralValido = await verificarHorarioLaboralMedico(
+      selectedCita.medico_id,
+      rescheduleData.fecha,
+      rescheduleData.hora
+    );
+
+    if (horarioLaboralValido !== true) {
+
+      if (horarioLaboralValido === false) {
+        const dia = obtenerDiaSemana(rescheduleData.fecha);
+
+        toast.error(
+          `El médico no tiene un turno configurado para ${dia}, o la nueva hora está fuera de sus turnos.`
+        );
+      }
+
+      return;
+    }
+
+    // Comprobar disponibilidad excluyendo la propia cita.
+    const disponible = await verificarDisponibilidadCita(
+      selectedCita.medico_id,
+      rescheduleData.fecha,
+      rescheduleData.hora,
+      citaId
+    );
+
+    if (disponible !== true) {
+      return;
+    }
+
+    // Actualizar solamente la fecha y la hora.
+    const { error } = await supabase
+      .from('citas')
+      .update({
+        fecha: rescheduleData.fecha,
+        hora: rescheduleData.hora
+      })
+      .eq('id', citaId);
+
+    if (error) {
+      console.error('Error al reprogramar la cita:', error);
+
+      if (error.code === 'P0001') {
+        toast.error('No hay horario disponible para ese médico.');
+      } else {
+        toast.error(error.message || 'No se pudo reprogramar la cita.');
+      }
+
+      return;
+    }
+
+    // Actualizar también el detalle que está abierto.
+    setSelectedCita({
+      ...selectedCita,
+      fecha: rescheduleData.fecha,
+      hora: rescheduleData.hora
+    });
+
+    await fetchData();
+
+    setShowRescheduleModal(false);
+
+    toast.success('La cita fue reprogramada correctamente.');
+
+  } catch (error) {
+    console.error('Error inesperado al reprogramar:', error);
+    toast.error('Ocurrió un error al reprogramar la cita.');
+  } finally {
+    setIsSubmitting(false);
+  }
+};
+
+
+
 
   const updateEstadoCita = async (citaId: number, nuevoEstado: string) => {
     setIsSubmitting(true);
@@ -372,6 +935,7 @@ const guardarTratamiento = async () => {
 
   const openFicha = async (cita: Cita) => {
   setSelectedCita(cita);
+  await cargarDetallePlanDeCita(cita);
 
   const { data, error } = await supabase
     .from('historias_clinicas')
@@ -1018,7 +1582,7 @@ setShowViewModal(true);
                   <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Paciente *</label>
                   <select 
                     value={newCita.paciente_id} 
-                    onChange={(e) => setNewCita({ ...newCita, paciente_id: e.target.value })}
+                    onChange={(e) => setNewCita({ ...newCita, paciente_id: e.target.value, plan_consulta_id: '' })}
                     required 
                     className="w-full border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500 dark:text-white font-bold"
                   >
@@ -1027,6 +1591,33 @@ setShowViewModal(true);
                       <option key={p.id} value={p.id}>{p.apellidos}, {p.nombres} (DNI: {p.dni})</option>
                     ))}
                   </select>
+                </div>
+
+                {/* CONSULTA DEL PLAN (OPCIONAL) */}
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Vincular con una consulta del Plan de Tratamiento (opcional)</label>
+                  <select
+                    value={newCita.plan_consulta_id}
+                    onChange={(e) => setNewCita({ ...newCita, plan_consulta_id: e.target.value })}
+                    disabled={!newCita.paciente_id || cargandoConsultasPlan || consultasPlanDisponibles.length === 0}
+                    className="w-full border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500 dark:text-white font-semibold disabled:opacity-60"
+                  >
+                    <option value="">Cita general / sin vincular a un plan</option>
+                    {consultasPlanDisponibles.map((consulta) => (
+                      <option key={consulta.id} value={consulta.id}>
+                        {consulta.tituloPlan} · Consulta {consulta.numero_consulta} · S/. {consulta.costo.toFixed(2)}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+                    {cargandoConsultasPlan
+                      ? 'Buscando consultas pendientes del paciente...'
+                      : !newCita.paciente_id
+                      ? 'Selecciona primero al paciente para consultar sus planes.'
+                      : consultasPlanDisponibles.length > 0
+                      ? 'La cita quedará relacionada con la sesión seleccionada. Las citas generales pueden dejar este campo vacío.'
+                      : 'No hay sesiones disponibles para vincular. Puedes continuar con una cita general.'}
+                  </p>
                 </div>
 
                 {/* MÉDICO */}
@@ -1434,6 +2025,54 @@ setShowViewModal(true);
         </div>
 
 
+        {/* CONSULTA DEL PLAN VINCULADA */}
+        {selectedCita.plan_consulta_id && (
+          <div className="mt-4 rounded-2xl border border-cyan-200 dark:border-cyan-500/20 bg-cyan-50/50 dark:bg-cyan-950/20 p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-400">Sesión del Plan de Tratamiento</p>
+                <h3 className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white">
+                  {consultaPlanSeleccionada ? `Consulta ${consultaPlanSeleccionada.numero_consulta} · ${consultaPlanSeleccionada.tituloPlan}` : 'Consulta planificada vinculada'}
+                </h3>
+                {consultaPlanSeleccionada?.descripcion && (
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{consultaPlanSeleccionada.descripcion}</p>
+                )}
+              </div>
+              <span className="rounded-full bg-cyan-100 dark:bg-cyan-500/10 px-2.5 py-1 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                S/. {(consultaPlanSeleccionada?.costo || 0).toFixed(2)}
+              </span>
+            </div>
+
+            <div className="mt-3 border-t border-cyan-200/70 dark:border-cyan-500/15 pt-3">
+              <p className="text-xs font-extrabold text-slate-800 dark:text-white">Procedimientos previstos</p>
+              {cargandoDetallePlan ? (
+                <p className="mt-2 text-xs text-slate-500">Cargando procedimientos...</p>
+              ) : detallesPlanCita.length > 0 ? (
+                <div className="mt-2 space-y-2">
+                  {detallesPlanCita.map((detalle) => (
+                    <div key={detalle.id} className="rounded-xl border border-cyan-100 dark:border-cyan-500/10 bg-white/80 dark:bg-slate-900/60 px-3 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {detalle.pieza_dental ? `Pieza ${detalle.pieza_dental} · ` : ''}{detalle.nombre_procedimiento}
+                        </p>
+                        <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                          S/. {(Number(detalle.precio_unitario || 0) * Number(detalle.cantidad || 1)).toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {[detalle.categoria_tratamiento, detalle.clasificacion, detalle.material].filter(Boolean).join(' · ') || 'Procedimiento del plan'}
+                      </p>
+                      <p className="mt-1 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">Estado del plan: {detalle.estado || 'pendiente'}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">La sesión está vinculada, pero todavía no tiene procedimientos detallados.</p>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ESTADO Y ACCIONES */}
         <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4">
 
@@ -1590,7 +2229,27 @@ setShowViewModal(true);
               </div>
             )}
 
-
+{['pendiente', 'confirmada'].includes(selectedCita.estado) && (
+  <button
+    type="button"
+    onClick={() => abrirModalReprogramacion(selectedCita)}
+    disabled={isSubmitting}
+    className="
+      w-full inline-flex items-center justify-center gap-2
+      px-4 py-2.5 rounded-xl
+      text-xs font-bold
+      text-cyan-700 dark:text-cyan-300
+      bg-cyan-50 dark:bg-cyan-500/10
+      border border-cyan-200 dark:border-cyan-500/20
+      hover:bg-cyan-100 dark:hover:bg-cyan-500/20
+      transition-all cursor-pointer
+      disabled:opacity-50
+    "
+  >
+    <CalendarPlus className="w-4 h-4" />
+    Reprogramar cita
+  </button>
+)}
             {selectedCita.estado === 'cancelada' && (
               <div className="flex items-center gap-2 rounded-xl bg-red-50 dark:bg-red-950/20 px-3.5 py-2.5 text-xs font-bold text-red-600 dark:text-red-400">
                 <svg
@@ -1742,7 +2401,122 @@ setShowViewModal(true);
 
 
 
+{/* MODAL REPROGRAMAR CITA */}
+{showRescheduleModal && selectedCita && (
+  <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 dark:bg-black/75 backdrop-blur-md p-4">
 
+    <div className="w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+
+      <div className="px-6 py-5 border-b border-slate-200 dark:border-slate-800">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
+          Gestión de agenda
+        </p>
+
+        <h2 className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
+          Reprogramar cita
+        </h2>
+
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          Selecciona el nuevo día y horario de atención.
+        </p>
+      </div>
+
+      <form onSubmit={guardarReprogramacion} className="p-6 space-y-5">
+
+        <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4">
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+            Paciente
+          </p>
+
+          <p className="mt-1 text-sm font-extrabold text-slate-800 dark:text-white">
+            {selectedCita.pacientes?.nombres} {selectedCita.pacientes?.apellidos}
+          </p>
+
+          <p className="mt-3 text-xs font-bold text-slate-500 dark:text-slate-400">
+            Médico
+          </p>
+
+          <p className="mt-1 text-sm font-semibold text-slate-800 dark:text-white">
+            Dr. {selectedCita.medicos?.nombres} {selectedCita.medicos?.apellidos}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+          <div>
+            <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
+              Nueva fecha *
+            </label>
+
+            <input
+              type="date"
+              required
+              value={rescheduleData.fecha}
+              onChange={(e) =>
+                setRescheduleData({
+                  ...rescheduleData,
+                  fecha: e.target.value
+                })
+              }
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-sm font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
+              Nueva hora *
+            </label>
+
+            <input
+              type="time"
+              required
+              value={rescheduleData.hora}
+              onChange={(e) =>
+                setRescheduleData({
+                  ...rescheduleData,
+                  hora: e.target.value
+                })
+              }
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-sm font-semibold font-mono text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+            />
+          </div>
+
+        </div>
+
+        {selectedCita.plan_consulta_id && (
+          <p className="rounded-xl border border-cyan-200 dark:border-cyan-500/20 bg-cyan-50 dark:bg-cyan-950/20 p-3 text-xs text-cyan-700 dark:text-cyan-300">
+            Esta cita está vinculada a una consulta de un plan de tratamiento. La vinculación se conservará al cambiar la fecha y hora.
+          </p>
+        )}
+
+        <div className="flex flex-col-reverse sm:flex-row justify-end gap-3 border-t border-slate-200 dark:border-slate-800 pt-5">
+
+          <button
+            type="button"
+            onClick={() => setShowRescheduleModal(false)}
+            disabled={isSubmitting}
+            className="px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-sm font-bold text-white shadow-md hover:from-cyan-600 hover:to-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            {isSubmitting && (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            )}
+            Guardar nueva fecha
+          </button>
+
+        </div>
+
+      </form>
+    </div>
+  </div>
+)}
 
 
 {showHistoriaModal && selectedCita && (

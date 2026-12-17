@@ -12,6 +12,7 @@ import {
   Wallet,
   Stethoscope,
   ClipboardList,
+  ClipboardPlus,
   FileText,
   Activity,
   ChevronRight,
@@ -150,6 +151,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       icon: Users,
       roles: ["admin", "recepcionista", "medico"],
     },
+    {
+  id: "nueva-atencion",
+  label: "Nueva atención",
+  description: "Proceso de atención clínica",
+  icon: ClipboardPlus,
+  roles: ["admin", "recepcionista", "medico"],
+},
     {
       id: "medicos",
       label: "Médicos",

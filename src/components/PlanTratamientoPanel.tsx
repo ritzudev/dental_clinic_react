@@ -11,6 +11,17 @@ interface Paciente {
   sexo: string | null;
 }
 
+interface PlanTratamientoPanelProps {
+  /** Paciente seleccionado previamente en Nueva atención. */
+  paciente?: Paciente | null;
+  /** Médico responsable indicado en la cita actual. */
+  medicoId?: number | null;
+  /** Cita a la que pertenece el odontograma que se utilizará. */
+  citaId?: number | null;
+  /** Se ejecuta cuando el plan queda guardado. */
+  onGuardado?: (planId: number | string) => void;
+}
+
 interface CatalogoTratamiento {
   id: number;
   nombre: string;
@@ -111,33 +122,8 @@ const crearConsultas = (cantidad: number): Consulta[] =>
     detalles: [],
   }));
 
-// Reparte los procedimientos importados en bloques equilibrados y en el orden
-// recibido del odontograma. No establece prioridad ni criterio clínico.
-const distribuirDetallesImportados = (
-  consultasBase: Consulta[],
-  detallesImportados: DetallePlan[]
-): Consulta[] => {
-  const base = consultasBase.length > 0 ? consultasBase : crearConsultas(1);
-  const resultado = base.map((consulta) => ({
-    ...consulta,
-    detalles: consulta.detalles.filter((detalle) => !detalle.origenPropuestaId),
-  }));
-
-  if (detallesImportados.length === 0) return resultado;
-
-  const cantidadPorConsulta = Math.floor(detallesImportados.length / resultado.length);
-  const sobrantes = detallesImportados.length % resultado.length;
-  let cursor = 0;
-
-  resultado.forEach((consulta, indice) => {
-    const cantidad = cantidadPorConsulta + (indice < sobrantes ? 1 : 0);
-    const asignados = detallesImportados.slice(cursor, cursor + cantidad);
-    cursor += cantidad;
-    consulta.detalles = [...consulta.detalles, ...asignados];
-  });
-
-  return resultado;
-};
+// Las propuestas del odontograma se mantienen sin asignar hasta que
+// el odontólogo seleccione manualmente la consulta correspondiente.
 
 const crearDetalleVacio = (): DetallePlan => ({
   localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -377,11 +363,40 @@ const obtenerPropuestasOdontograma = (
   });
 };
 
-export const PlanTratamientoPanel = () => {
-  const [buscarPaciente, setBuscarPaciente] = useState("");
+const crearDetalleDesdePropuesta = (propuesta: PropuestaOdontograma): DetallePlan => ({
+  localId: `odonto-${propuesta.id}`,
+  catalogoTratamientoId: propuesta.catalogoTratamientoId,
+  piezaDental: String(propuesta.piezaDental),
+  diagnostico: propuesta.diagnostico,
+  clasificacion: propuesta.clasificacion,
+  categoriaTratamiento: propuesta.categoria,
+  material: propuesta.material,
+  profundidad: propuesta.profundidad,
+  nombreProcedimiento: propuesta.nombreProcedimiento,
+  descripcion: propuesta.descripcion,
+  plantillaAplicada: propuesta.plantillaAplicada,
+  precioUnitario: propuesta.precioUnitario,
+  precioReferencial: propuesta.precioReferencial,
+  cantidad: 1,
+  observaciones: "",
+  carasOdontograma: propuesta.caras,
+  superficiesOdontograma: propuesta.superficies,
+  origenPropuestaId: propuesta.id,
+});
+
+export const PlanTratamientoPanel = ({
+  paciente: pacienteInicial = null,
+  medicoId: medicoIdAtencion = null,
+  citaId: citaIdAtencion = null,
+  onGuardado,
+}: PlanTratamientoPanelProps = {}) => {
+  const modoAtencionIntegrada = Boolean(pacienteInicial && citaIdAtencion);
+  const [buscarPaciente, setBuscarPaciente] = useState(
+    pacienteInicial ? `${pacienteInicial.nombres} ${pacienteInicial.apellidos}` : ""
+  );
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [pacienteSeleccionado, setPacienteSeleccionado] =
-    useState<Paciente | null>(null);
+    useState<Paciente | null>(pacienteInicial);
   const [catalogo, setCatalogo] = useState<CatalogoTratamiento[]>([]);
   const [cargandoCatalogo, setCargandoCatalogo] = useState(true);
   const [errorCatalogo, setErrorCatalogo] = useState("");
@@ -396,6 +411,7 @@ export const PlanTratamientoPanel = () => {
   const [guardando, setGuardando] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [tipoMensaje, setTipoMensaje] = useState<"exito" | "error" | "aviso">("aviso");
+  const [planGuardado, setPlanGuardado] = useState(false);
 
   const totalConsultas = useMemo(
     () => consultas.reduce((total, consulta) => total + obtenerTotalConsulta(consulta), 0),
@@ -421,6 +437,34 @@ export const PlanTratamientoPanel = () => {
     () => propuestasOdontograma.filter((propuesta) => propuesta.estado === "pendiente"),
     [propuestasOdontograma]
   );
+
+  const idsPropuestasAsignadas = useMemo(
+    () =>
+      new Set(
+        consultas.flatMap((consulta) =>
+          consulta.detalles
+            .map((detalle) => detalle.origenPropuestaId)
+            .filter((id): id is string => Boolean(id))
+        )
+      ),
+    [consultas]
+  );
+
+  const propuestasSinAsignar = useMemo(
+    () =>
+      propuestasPendientesOdontograma.filter(
+        (propuesta) => !idsPropuestasAsignadas.has(propuesta.id)
+      ),
+    [propuestasPendientesOdontograma, idsPropuestasAsignadas]
+  );
+
+  useEffect(() => {
+    if (!pacienteInicial) return;
+
+    setPacienteSeleccionado(pacienteInicial);
+    setBuscarPaciente(`${pacienteInicial.nombres} ${pacienteInicial.apellidos}`);
+    setPacientes([]);
+  }, [pacienteInicial?.id]);
 
   useEffect(() => {
     const cargarCatalogo = async () => {
@@ -468,16 +512,25 @@ export const PlanTratamientoPanel = () => {
       setErrorOdontograma("");
       setOdontogramaReferencia(null);
 
-      const { data, error } = await supabase
+      let consultaOdontograma = supabase
         .from("odontogramas")
         .select(
           "id,paciente_id,cita_id,datos,observaciones,diagnostico,created_at,updated_at"
         )
-        .eq("paciente_id", pacienteId)
-        .order("updated_at", { ascending: false, nullsFirst: false })
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .eq("paciente_id", pacienteId);
+
+      if (citaIdAtencion) {
+        // En Nueva atención se utiliza únicamente el odontograma de esta cita.
+        consultaOdontograma = consultaOdontograma.eq("cita_id", citaIdAtencion);
+      } else {
+        // Compatibilidad con el uso independiente del módulo.
+        consultaOdontograma = consultaOdontograma
+          .order("updated_at", { ascending: false, nullsFirst: false })
+          .order("created_at", { ascending: false })
+          .limit(1);
+      }
+
+      const { data, error } = await consultaOdontograma.maybeSingle();
 
       if (cancelado) return;
 
@@ -501,7 +554,26 @@ export const PlanTratamientoPanel = () => {
           : 1;
 
         setCantidadConsultas(cantidadInicial);
-        setConsultas(crearConsultas(cantidadInicial));
+
+        const consultasIniciales = crearConsultas(cantidadInicial);
+        const propuestasPendientes = obtenerPropuestasOdontograma(datosOdontograma)
+          .filter((propuesta) => propuesta.estado === "pendiente");
+
+        // Distribución inicial equilibrada: cada procedimiento completo se asigna
+        // a una consulta por turnos. El odontólogo puede cambiarlo después.
+        propuestasPendientes.forEach((propuesta, indice) => {
+          const indiceConsulta = indice % consultasIniciales.length;
+          const consultaDestino = consultasIniciales[indiceConsulta];
+          consultasIniciales[indiceConsulta] = {
+            ...consultaDestino,
+            detalles: [
+              ...consultaDestino.detalles,
+              crearDetalleDesdePropuesta(propuesta),
+            ],
+          };
+        });
+
+        setConsultas(consultasIniciales);
         setOdontogramaReferencia((data || null) as OdontogramaReferencia | null);
       }
 
@@ -513,75 +585,10 @@ export const PlanTratamientoPanel = () => {
     return () => {
       cancelado = true;
     };
-  }, [pacienteSeleccionado?.id]);
-
-  // Importa únicamente propuestas pendientes y las distribuye automáticamente
-  // entre las consultas seleccionadas, sin volver a pedir al médico los datos clínicos.
-  useEffect(() => {
-    if (
-      !pacienteSeleccionado ||
-      !odontogramaReferencia ||
-      cargandoOdontograma ||
-      odontogramaReferencia.paciente_id !== pacienteSeleccionado.id ||
-      propuestasPendientesOdontograma.length === 0
-    ) {
-      return;
-    }
-
-    setConsultas((anteriores) => {
-      const idsYaAgregados = new Set(
-        anteriores.flatMap((consulta) =>
-          consulta.detalles
-            .map((detalle) => detalle.origenPropuestaId)
-            .filter((id): id is string => Boolean(id))
-        )
-      );
-
-      const propuestasNuevas = propuestasPendientesOdontograma.filter(
-        (propuesta) => !idsYaAgregados.has(propuesta.id)
-      );
-
-      if (propuestasNuevas.length === 0) return anteriores;
-
-      const detallesImportadosExistentes = anteriores.flatMap((consulta) =>
-        consulta.detalles.filter((detalle) => Boolean(detalle.origenPropuestaId))
-      );
-
-      const detallesNuevos: DetallePlan[] = propuestasNuevas.map((propuesta) => ({
-        localId: `odonto-${propuesta.id}`,
-        catalogoTratamientoId: propuesta.catalogoTratamientoId,
-        piezaDental: String(propuesta.piezaDental),
-        diagnostico: propuesta.diagnostico,
-        clasificacion: propuesta.clasificacion,
-        categoriaTratamiento: propuesta.categoria,
-        material: propuesta.material,
-        profundidad: propuesta.profundidad,
-        nombreProcedimiento: propuesta.nombreProcedimiento,
-        descripcion: propuesta.descripcion,
-        plantillaAplicada: propuesta.plantillaAplicada,
-        precioUnitario: propuesta.precioUnitario,
-        precioReferencial: propuesta.precioReferencial,
-        cantidad: 1,
-        observaciones: "",
-        carasOdontograma: propuesta.caras,
-        superficiesOdontograma: propuesta.superficies,
-        origenPropuestaId: propuesta.id,
-      }));
-
-      return distribuirDetallesImportados(anteriores, [
-        ...detallesImportadosExistentes,
-        ...detallesNuevos,
-      ]);
-    });
-  }, [
-    pacienteSeleccionado?.id,
-    odontogramaReferencia?.id,
-    cargandoOdontograma,
-    propuestasPendientesOdontograma,
-  ]);
+  }, [pacienteSeleccionado?.id, citaIdAtencion]);
 
   useEffect(() => {
-    if (pacienteSeleccionado) {
+    if (modoAtencionIntegrada || pacienteSeleccionado) {
       setPacientes([]);
       return;
     }
@@ -618,7 +625,7 @@ export const PlanTratamientoPanel = () => {
       cancelado = true;
       window.clearTimeout(temporizador);
     };
-  }, [buscarPaciente, pacienteSeleccionado]);
+  }, [buscarPaciente, pacienteSeleccionado, modoAtencionIntegrada]);
 
   const mostrarMensaje = (
     texto: string,
@@ -635,6 +642,7 @@ export const PlanTratamientoPanel = () => {
       setOdontogramaReferencia(null);
       setTituloPlan("");
       setCostoTotal(0);
+      setPlanGuardado(false);
     }
     setPacienteSeleccionado(paciente);
     setBuscarPaciente(`${paciente.nombres} ${paciente.apellidos}`);
@@ -652,6 +660,7 @@ export const PlanTratamientoPanel = () => {
     setConsultas(crearConsultas(1));
     setMensaje("");
     setOdontogramaReferencia(null);
+    setPlanGuardado(false);
   };
 
   const cambiarCantidadConsultas = (cantidad: number) => {
@@ -680,52 +689,39 @@ export const PlanTratamientoPanel = () => {
       }
     }
 
-    const detallesImportados = consultas.flatMap((consulta) =>
-      consulta.detalles.filter((detalle) => Boolean(detalle.origenPropuestaId))
-    );
-
     setCantidadConsultas(cantidadValida);
     setConsultas((anteriores) => {
-      const consultasVacias = crearConsultas(cantidadValida);
-      const nuevasConsultas = Array.from({ length: cantidadValida }, (_, indice) => {
-        const existente = anteriores[indice];
-        return existente
-          ? {
-              ...existente,
-              detalles: existente.detalles.filter((detalle) => !detalle.origenPropuestaId),
-            }
-          : consultasVacias[indice];
-      });
+      if (cantidadValida < anteriores.length) {
+        // Las propuestas odontológicas de consultas eliminadas regresan a la bandeja.
+        return anteriores.slice(0, cantidadValida);
+      }
 
-      return distribuirDetallesImportados(nuevasConsultas, detallesImportados);
+      const adicionales = crearConsultas(cantidadValida).slice(anteriores.length);
+      return [...anteriores, ...adicionales];
     });
-
-    if (detallesImportados.length > 0) {
-      mostrarMensaje(
-        `${detallesImportados.length} procedimiento(s) importado(s) se reorganizaron automáticamente entre ${cantidadValida} consulta(s). Revisa la distribución clínica antes de guardar.`,
-        "aviso"
-      );
-    }
   };
 
-  const redistribuirProcedimientosImportados = () => {
-    const detallesImportados = consultas
-      .flatMap((consulta) => consulta.detalles)
-      .filter((detalle) => Boolean(detalle.origenPropuestaId))
-      .sort((a, b) => Number(a.piezaDental) - Number(b.piezaDental));
-
-    if (detallesImportados.length === 0) {
-      mostrarMensaje("No hay procedimientos importados del odontograma para redistribuir.", "aviso");
-      return;
-    }
-
-    setConsultas((anteriores) =>
-      distribuirDetallesImportados(anteriores, detallesImportados)
+  const asignarPropuestaAConsulta = (propuestaId: string, consultaId: number) => {
+    const propuesta = propuestasPendientesOdontograma.find(
+      (item) => item.id === propuestaId
     );
-    mostrarMensaje(
-      `${detallesImportados.length} procedimiento(s) importado(s) redistribuido(s) entre ${consultas.length} consulta(s). Verifica que la organización sea clínicamente adecuada.`,
-      "aviso"
-    );
+    if (!propuesta) return;
+
+    const detalle = crearDetalleDesdePropuesta(propuesta);
+
+    setConsultas((anteriores) => {
+      if (anteriores.some((consulta) =>
+        consulta.detalles.some((item) => item.origenPropuestaId === propuesta.id)
+      )) {
+        return anteriores;
+      }
+
+      return anteriores.map((consulta) =>
+        consulta.id === consultaId
+          ? { ...consulta, detalles: [...consulta.detalles, detalle] }
+          : consulta
+      );
+    });
   };
 
   const distribuirCosto = (total: number) => {
@@ -959,14 +955,23 @@ export const PlanTratamientoPanel = () => {
 
     let nombreMedico = "No registrado";
     try {
-      const { data: authData } = await supabase.auth.getUser();
-      if (authData.user) {
+      if (medicoIdAtencion) {
         const { data: medico } = await supabase
           .from("medicos")
           .select("*")
-          .eq("auth_user_id", authData.user.id)
+          .eq("id", medicoIdAtencion)
           .maybeSingle();
         nombreMedico = obtenerNombreMedico(medico);
+      } else {
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData.user) {
+          const { data: medico } = await supabase
+            .from("medicos")
+            .select("*")
+            .eq("auth_user_id", authData.user.id)
+            .maybeSingle();
+          nombreMedico = obtenerNombreMedico(medico);
+        }
       }
     } catch (error) {
       console.warn("No se pudo recuperar el nombre del médico para el PDF:", error);
@@ -1243,19 +1248,26 @@ export const PlanTratamientoPanel = () => {
   };
 
   const guardarPlan = async () => {
+    if (planGuardado) {
+      mostrarMensaje("Este plan ya fue guardado para la atención actual.", "aviso");
+      return;
+    }
+
     const errorValidacion = validarPlan();
     if (errorValidacion) {
       mostrarMensaje(errorValidacion, "error");
       return;
     }
 
-    const consultasActivas = consultas.filter(
-      (consulta) =>
-        Boolean(consulta.procedimiento.trim()) ||
-        consulta.detalles.length > 0 ||
-        Boolean(consulta.observaciones.trim()) ||
-        consulta.costo > 0
-    );
+    const consultasActivas = modoAtencionIntegrada
+      ? consultas
+      : consultas.filter(
+          (consulta) =>
+            Boolean(consulta.procedimiento.trim()) ||
+            consulta.detalles.length > 0 ||
+            Boolean(consulta.observaciones.trim()) ||
+            consulta.costo > 0
+        );
     const numeroPorConsultaId = new Map<number, number>();
     consultasActivas.forEach((consulta, indice) => {
       numeroPorConsultaId.set(consulta.id, indice + 1);
@@ -1274,23 +1286,29 @@ export const PlanTratamientoPanel = () => {
         throw new Error("No se pudo validar tu sesión. Inicia sesión nuevamente.");
       }
 
-      const { data: medico, error: medicoError } = await supabase
-        .from("medicos")
-        .select("*")
-        .eq("auth_user_id", authData.user.id)
-        .maybeSingle();
+      let medicoIdGuardar: number | null = medicoIdAtencion ?? null;
 
-      if (medicoError || !medico) {
-        throw new Error(
-          "No se encontró un médico vinculado a tu usuario. Verifica el registro de medicos.auth_user_id."
-        );
+      if (!medicoIdGuardar) {
+        const { data: medico, error: medicoError } = await supabase
+          .from("medicos")
+          .select("id")
+          .eq("auth_user_id", authData.user.id)
+          .maybeSingle();
+
+        if (medicoError || !medico) {
+          throw new Error(
+            "No se encontró un médico responsable para guardar el plan. Verifica el médico de la cita o el registro medicos.auth_user_id."
+          );
+        }
+
+        medicoIdGuardar = Number(medico.id);
       }
 
       const { data: plan, error: planError } = await supabase
         .from("planes_tratamiento")
         .insert({
           paciente_id: pacienteSeleccionado!.id,
-          medico_id: medico.id,
+          medico_id: medicoIdGuardar,
           titulo: tituloPlan.trim(),
           cantidad_consultas: consultasActivas.length,
           costo_total: Number(totalConsultas.toFixed(2)),
@@ -1405,7 +1423,7 @@ export const PlanTratamientoPanel = () => {
         plan_id: plan.id,
         plan_detalle_id: null,
         historia_clinica_id: null,
-        medico_id: medico.id,
+        medico_id: medicoIdGuardar,
         tipo_evento: "plan_creado",
         estado_anterior: null,
         estado_nuevo: "pendiente",
@@ -1503,14 +1521,21 @@ export const PlanTratamientoPanel = () => {
           );
         }
         mostrarMensaje(avisos.join(" "), "aviso");
+      } else if (modoAtencionIntegrada && propuestasSinAsignar.length > 0) {
+        mostrarMensaje(
+          `El plan se guardó, pero quedaron ${propuestasSinAsignar.length} propuesta(s) del odontograma sin asignar. No se incluyeron en este plan.`,
+          "aviso"
+        );
       } else {
         mostrarMensaje(
-          "Plan de tratamiento guardado correctamente, incluidos sus procedimientos y propuestas del odontograma.",
+          "Plan de tratamiento guardado correctamente con los procedimientos asignados.",
           "exito"
         );
       }
 
       setCostoTotal(0);
+      setPlanGuardado(true);
+      onGuardado?.(plan.id as number | string);
     } catch (error) {
       console.error("Error al guardar el plan de tratamiento:", error);
 
@@ -1554,22 +1579,30 @@ export const PlanTratamientoPanel = () => {
               👤
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">Paciente</h2>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                {modoAtencionIntegrada ? "Paciente de la atención" : "Paciente"}
+              </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                Selecciona al paciente para iniciar su plan de tratamiento.
+                {modoAtencionIntegrada
+                  ? "Se conserva el paciente seleccionado en el paso inicial de Nueva atención."
+                  : "Selecciona al paciente para iniciar su plan de tratamiento."}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={limpiarPlan}
-            className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-sm font-semibold transition"
-          >
-            Limpiar
-          </button>
+          {!modoAtencionIntegrada && (
+            <button
+              type="button"
+              onClick={limpiarPlan}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-sm font-semibold transition"
+            >
+              Limpiar
+            </button>
+          )}
         </div>
 
         <div className="p-6">
+          {!modoAtencionIntegrada && (
+            <>
           <div className="max-w-2xl">
             <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
               Buscar paciente
@@ -1625,6 +1658,15 @@ export const PlanTratamientoPanel = () => {
             </div>
           )}
 
+            </>
+          )}
+
+          {modoAtencionIntegrada && citaIdAtencion && (
+            <p className="mb-4 rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-xs font-semibold text-cyan-800 dark:border-cyan-500/20 dark:bg-cyan-500/10 dark:text-cyan-300">
+              Plan vinculado a la cita #{citaIdAtencion}. El odontograma se consulta exclusivamente desde esa atención.
+            </p>
+          )}
+
           {pacienteSeleccionado && (
             <div className="mt-6 rounded-2xl border border-cyan-200 dark:border-cyan-500/20 bg-gradient-to-br from-cyan-50 via-white to-slate-50 dark:from-cyan-500/5 dark:via-slate-950 dark:to-slate-950 overflow-hidden">
               <div className="px-5 py-4 border-b border-cyan-100 dark:border-cyan-500/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -1671,7 +1713,9 @@ export const PlanTratamientoPanel = () => {
 
       {pacienteSeleccionado && (
         <>
-          {/* REFERENCIA DEL ODONTOGRAMA GUARDADO */}
+          {/* La referencia del odontograma ya se muestra en el paso 4 de Nueva atención.
+              Se conserva aquí solo cuando el módulo se usa de manera independiente. */}
+          {!modoAtencionIntegrada && (
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-5">
               <div>
@@ -1679,10 +1723,12 @@ export const PlanTratamientoPanel = () => {
                   Referencia clínica
                 </p>
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                  Odontograma del paciente
+                  {modoAtencionIntegrada ? "Odontograma de la cita" : "Odontograma del paciente"}
                 </h2>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  Consulta el último registro guardado antes de definir los procedimientos.
+                  {modoAtencionIntegrada
+                    ? "Se consulta el registro odontológico vinculado exclusivamente a esta cita."
+                    : "Consulta el último registro guardado antes de definir los procedimientos."}
                 </p>
               </div>
               {odontogramaReferencia && (
@@ -1694,7 +1740,7 @@ export const PlanTratamientoPanel = () => {
 
             {cargandoOdontograma && (
               <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                Consultando el último odontograma guardado...
+                {modoAtencionIntegrada ? "Consultando el odontograma de esta cita..." : "Consultando el último odontograma guardado..."}
               </p>
             )}
 
@@ -1706,7 +1752,9 @@ export const PlanTratamientoPanel = () => {
 
             {!cargandoOdontograma && !errorOdontograma && !odontogramaReferencia && (
               <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
-                Este paciente todavía no tiene un odontograma guardado. Puedes continuar con la planificación y consignar la pieza dental manualmente.
+                {modoAtencionIntegrada
+                  ? "Esta cita todavía no tiene un odontograma guardado. Puedes continuar con la planificación y consignar la pieza dental manualmente."
+                  : "Este paciente todavía no tiene un odontograma guardado. Puedes continuar con la planificación y consignar la pieza dental manualmente."}
               </p>
             )}
 
@@ -1773,7 +1821,7 @@ export const PlanTratamientoPanel = () => {
                         Tratamientos seleccionados en el odontograma
                       </h3>
                       <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                        Las propuestas pendientes se importan con sus datos clínicos y se distribuyen automáticamente según la cantidad de consultas seleccionada. Puedes cambiar la consulta de cada procedimiento antes de guardar.
+                        Las propuestas se distribuyen inicialmente entre las consultas estimadas. El odontólogo puede revisar y cambiar cada asignación en la planificación.
                       </p>
                     </div>
                     <div className="space-y-2">
@@ -1807,12 +1855,19 @@ export const PlanTratamientoPanel = () => {
                             className={`w-fit rounded-full px-2.5 py-1 text-[10px] font-bold ${
                               propuesta.estado === "incorporada"
                                 ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"
-                                : "bg-amber-100 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+                                : idsPropuestasAsignadas.has(propuesta.id)
+                                  ? "bg-cyan-100 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300"
+                                  : "bg-amber-100 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
                             }`}
                           >
                             {propuesta.estado === "incorporada"
                               ? "Ya incorporada a un plan"
-                              : "Pendiente · cargada en el plan"}
+                              : (() => {
+                                  const asignada = consultas.find((consulta) =>
+                                    consulta.detalles.some((detalle) => detalle.origenPropuestaId === propuesta.id)
+                                  );
+                                  return asignada ? `Asignada a Consulta ${asignada.id}` : "Pendiente de asignar";
+                                })()}
                           </span>
                         </div>
                       ))}
@@ -1826,74 +1881,82 @@ export const PlanTratamientoPanel = () => {
               </div>
             )}
           </section>
+          )}
 
           {/* CONFIGURACIÓN DEL PLAN */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Configuración del tratamiento</h2>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  Define las consultas y organiza los procedimientos clínicos.
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                  {modoAtencionIntegrada ? "Datos del plan de tratamiento" : "Configuración del tratamiento"}
+                </h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  {modoAtencionIntegrada
+                    ? "Asigna un título para identificar el plan clínico. Las consultas se toman del odontograma."
+                    : "Define el título y organiza las consultas del tratamiento."}
                 </p>
               </div>
-              <div className="w-full lg:max-w-md">
-                <label className="text-sm text-slate-600 dark:text-slate-400">Título del plan de tratamiento</label>
+              <div className="w-full lg:max-w-xl">
+                <label className="text-sm font-semibold text-slate-600 dark:text-slate-400">
+                  Título del plan de tratamiento
+                </label>
                 <input
                   type="text"
                   value={tituloPlan}
                   onChange={(e) => setTituloPlan(e.target.value)}
                   placeholder="Ej. Tratamiento integral odontológico"
-                  className="mt-2 w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-slate-900 dark:text-white placeholder:text-slate-400 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/10"
+                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/10 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full lg:w-auto">
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm text-slate-600 dark:text-slate-400">Consultas estimadas</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={cantidadConsultas}
-                    onChange={(e) => cambiarCantidadConsultas(Number(e.target.value))}
-                    className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white outline-none transition focus:border-cyan-500"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    Cantidad recibida del odontograma. Puedes ajustarla aquí y los procedimientos importados se redistribuirán automáticamente.
-                  </p>
-                </div>
-                <div>
-                  <label className="text-sm text-slate-600 dark:text-slate-400">Importe manual a distribuir (opcional)</label>
-                  <div className="flex mt-2">
-                    <span className="flex items-center px-3 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 border-r-0 rounded-l-xl text-slate-600 dark:text-slate-300">S/.</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={costoTotal}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onChange={(e) => setCostoTotal(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full sm:w-40 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-r-xl px-4 py-3 text-slate-900 dark:text-white outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                </div>
               </div>
             </div>
 
-            <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-cyan-50 dark:bg-cyan-500/5 border border-cyan-200 dark:border-cyan-500/20">
-              <div>
-                <p className="text-slate-900 dark:text-white font-semibold">Distribución del importe manual</p>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Se distribuirá entre las consultas. Los procedimientos del catálogo se sumarán por separado.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => distribuirCosto(costoTotal)}
-                className="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition shadow-sm"
-              >
-                Distribuir importe
-              </button>
-            </div>
+            {!modoAtencionIntegrada && (
+              <>
+                <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-2">
+                    <label className="text-sm text-slate-600 dark:text-slate-400">Consultas estimadas</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={cantidadConsultas}
+                      onChange={(e) => cambiarCantidadConsultas(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-sm text-slate-600 dark:text-slate-400">Importe manual a distribuir (opcional)</label>
+                    <div className="mt-2 flex">
+                      <span className="flex items-center rounded-l-xl border border-r-0 border-slate-300 bg-slate-100 px-3 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">S/.</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={costoTotal}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setCostoTotal(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full rounded-r-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:w-40"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-5 flex flex-col gap-4 rounded-xl border border-cyan-200 bg-cyan-50 p-4 dark:border-cyan-500/20 dark:bg-cyan-500/5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">Distribución del importe manual</p>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      Se distribuirá entre las consultas. Los procedimientos del catálogo se sumarán por separado.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => distribuirCosto(costoTotal)}
+                    className="rounded-xl bg-cyan-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-cyan-500"
+                  >
+                    Distribuir importe
+                  </button>
+                </div>
+              </>
+            )}
           </section>
 
           {/* CONSULTAS Y PROCEDIMIENTOS */}
@@ -1902,37 +1965,78 @@ export const PlanTratamientoPanel = () => {
               <div>
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">Planificación de consultas</h2>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  Los procedimientos del odontograma se distribuyen automáticamente entre las consultas estimadas. Revisa la propuesta y utiliza el selector de cada procedimiento para cambiarlo de sesión cuando sea necesario.
+                  {modoAtencionIntegrada
+                    ? "Los procedimientos del odontograma se distribuyeron inicialmente entre estas consultas. Puedes cambiar su asignación si es necesario."
+                    : "Organiza las consultas en columnas y revisa la asignación de los procedimientos odontológicos."}
                 </p>
               </div>
               <div className="flex flex-col sm:items-end gap-2">
                 <div className="text-sm text-slate-500 dark:text-slate-400">
                   Total del plan: <span className="text-cyan-600 dark:text-cyan-400 font-bold">S/. {totalConsultas.toFixed(2)}</span>
                 </div>
-                <div className="flex flex-wrap gap-2 sm:justify-end">
-                  <button
-                    type="button"
-                    onClick={redistribuirProcedimientosImportados}
-                    disabled={!consultas.some((consulta) => consulta.detalles.some((detalle) => Boolean(detalle.origenPropuestaId)))}
-                    className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 text-xs font-semibold transition"
-                  >
-                    Reorganizar tratamientos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => cambiarCantidadConsultas(consultas.length + 1)}
-                    disabled={consultas.length >= 20}
-                    className="px-3 py-2 rounded-lg border border-cyan-200 bg-cyan-50 text-cyan-700 hover:bg-cyan-100 disabled:opacity-50 dark:border-cyan-500/20 dark:bg-cyan-500/10 dark:text-cyan-300 text-xs font-semibold transition"
-                  >
-                    + Agregar consulta
-                  </button>
-                </div>
+                {!modoAtencionIntegrada && (
+                  <div className="flex flex-wrap gap-2 sm:justify-end">
+                    <button
+                      type="button"
+                      onClick={() => cambiarCantidadConsultas(consultas.length + 1)}
+                      disabled={consultas.length >= 20}
+                      className="rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-100 disabled:opacity-50 dark:border-cyan-500/20 dark:bg-cyan-500/10 dark:text-cyan-300"
+                    >
+                      + Agregar consulta
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
+            {/* BANDEJA DE PROCEDIMIENTOS PENDIENTES DE ASIGNACIÓN */}
             {propuestasPendientesOdontograma.length > 0 && (
-              <div className="mb-5 rounded-xl border border-cyan-200 bg-cyan-50/70 px-4 py-3 text-xs text-cyan-900 dark:border-cyan-500/20 dark:bg-cyan-500/5 dark:text-cyan-200">
-                <strong>Distribución automática orientativa:</strong> el sistema reparte los procedimientos por cantidad y orden de registro. No determina prioridades clínicas ni decide etapas de tratamiento; el odontólogo debe revisar y confirmar cada consulta.
+              <div className="mb-6 rounded-2xl border border-amber-200 bg-amber-50/60 p-5 dark:border-amber-500/20 dark:bg-amber-500/5">
+                <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white">Procedimientos por distribuir</h3>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Las propuestas se distribuyen inicialmente entre las consultas. Puedes cambiar la asignación o asignar aquí cualquier procedimiento que quede pendiente.</p>
+                  </div>
+                  <span className="w-fit rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                    {propuestasSinAsignar.length} sin asignar
+                  </span>
+                </div>
+
+                {propuestasSinAsignar.length === 0 ? (
+                  <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-300">
+                    Todas las propuestas pendientes están asignadas a una consulta.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {propuestasSinAsignar.map((propuesta) => (
+                      <article key={propuesta.id} className="rounded-xl border border-amber-200 bg-white p-4 dark:border-amber-500/20 dark:bg-slate-900">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-lg bg-cyan-100 px-2.5 py-1 text-xs font-extrabold text-cyan-800 dark:bg-cyan-500/10 dark:text-cyan-300">Pieza {propuesta.piezaDental}</span>
+                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{propuesta.categoria} · {propuesta.clasificacion}</span>
+                        </div>
+                        <p className="mt-2 text-sm font-extrabold text-slate-900 dark:text-white">{propuesta.nombreProcedimiento}</p>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Superficies: {propuesta.superficies.join(", ") || "No especificadas"} · Profundidad: {propuesta.profundidad}</p>
+                        <p className="mt-2 text-sm font-bold text-slate-800 dark:text-slate-200">S/. {propuesta.precioUnitario.toFixed(2)}{propuesta.precioReferencial ? " · Referencial" : ""}</p>
+                        <div className="mt-3">
+                          <label className="mb-1 block text-xs font-bold text-slate-600 dark:text-slate-300">Asignar a consulta</label>
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              const consultaDestino = Number(e.target.value);
+                              if (consultaDestino) asignarPropuestaAConsulta(propuesta.id, consultaDestino);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          >
+                            <option value="">Selecciona Consulta 1, 2, 3...</option>
+                            {consultas.map((consulta) => (
+                              <option key={consulta.id} value={consulta.id}>Consulta {consulta.id}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2166,13 +2270,6 @@ export const PlanTratamientoPanel = () => {
                           />
                         </div>
 
-                        {detalle.plantillaAplicada && (
-                          <div className="rounded-lg bg-cyan-50 dark:bg-cyan-500/5 border border-cyan-100 dark:border-cyan-500/20 p-2">
-                            <p className="text-xs font-semibold text-cyan-800 dark:text-cyan-300 mb-1">Plantilla aplicada del catálogo</p>
-                            <p className="text-xs text-cyan-900 dark:text-cyan-100 whitespace-pre-wrap">{detalle.plantillaAplicada}</p>
-                          </div>
-                        )}
-
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Precio unitario (S/.)</label>
@@ -2224,29 +2321,35 @@ export const PlanTratamientoPanel = () => {
                     ))}
                   </div>
 
-                  <div className="mt-4 space-y-3 border-t border-slate-200 dark:border-slate-800 pt-4">
-                    <div>
-                      <label className="block text-sm text-slate-600 dark:text-slate-400">Importe manual / adicional de la consulta (S/.)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={consulta.costo}
-                        onChange={(e) => actualizarConsulta(consulta.id, "costo", Math.max(0, Number(e.target.value) || 0))}
-                        className="mt-2 w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-3 text-slate-900 dark:text-white outline-none focus:border-cyan-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm text-slate-600 dark:text-slate-400">Observaciones de la consulta</label>
-                      <textarea
-                        rows={2}
-                        value={consulta.observaciones}
-                        onChange={(e) => actualizarConsulta(consulta.id, "observaciones", e.target.value)}
-                        placeholder="Notas generales de esta consulta..."
-                        className="mt-2 w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-3 text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-cyan-500 resize-y"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2">
+                  <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
+                    {!modoAtencionIntegrada && (
+                      <>
+                        <div className="space-y-3">
+                          <div>
+                            <label className="block text-sm text-slate-600 dark:text-slate-400">Importe manual / adicional de la consulta (S/.)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={consulta.costo}
+                              onChange={(e) => actualizarConsulta(consulta.id, "costo", Math.max(0, Number(e.target.value) || 0))}
+                              className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm text-slate-600 dark:text-slate-400">Observaciones de la consulta</label>
+                            <textarea
+                              rows={2}
+                              value={consulta.observaciones}
+                              onChange={(e) => actualizarConsulta(consulta.id, "observaciones", e.target.value)}
+                              placeholder="Notas generales de esta consulta..."
+                              className="mt-2 w-full resize-y rounded-xl border border-slate-300 bg-white p-3 text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-400"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                    <div className="flex items-center justify-between rounded-lg bg-slate-100 px-3 py-2 dark:bg-slate-900">
                       <span className="text-xs text-slate-500 dark:text-slate-400">Total de la consulta</span>
                       <span className="font-bold text-cyan-700 dark:text-cyan-300">S/. {obtenerTotalConsulta(consulta).toFixed(2)}</span>
                     </div>
@@ -2270,6 +2373,12 @@ export const PlanTratamientoPanel = () => {
               </div>
             </div>
           </section>
+
+          {planGuardado && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-700 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-300">
+              Plan de tratamiento guardado correctamente para esta atención.
+            </div>
+          )}
 
           {mensaje && (
             <div
@@ -2296,10 +2405,15 @@ export const PlanTratamientoPanel = () => {
             <button
               type="button"
               onClick={guardarPlan}
-              disabled={guardando || cargandoCatalogo}
+              disabled={
+  guardando ||
+  cargandoCatalogo ||
+  cargandoOdontograma ||
+  planGuardado
+}
               className="px-6 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold shadow-lg transition"
             >
-              {guardando ? "Guardando..." : "💾 Guardar plan de tratamiento"}
+              {guardando ? "Guardando..." : planGuardado ? "✓ Plan guardado" : "💾 Guardar plan de tratamiento"}
             </button>
           </div>
         </>

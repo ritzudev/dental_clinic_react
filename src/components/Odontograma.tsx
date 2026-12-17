@@ -18,6 +18,7 @@ interface OdontogramaProps {
   medico: string;
   medicoId: number;
   citaId: number;
+  onGuardado?: () => void;
 }
 
 type Denticion = "temporal" | "mixta" | "permanente";
@@ -172,6 +173,7 @@ export default function Odontograma({
   medico,
   medicoId,
   citaId,
+   onGuardado,
 }: OdontogramaProps) {
   console.log("===== DATOS ODONTOGRAMA =====");
   console.log("Paciente:", paciente.id);
@@ -743,338 +745,605 @@ export default function Odontograma({
       }
 
       setMensajeGuardado("Odontograma guardado correctamente.");
-      window.setTimeout(() => setMensajeGuardado(""), 2500);
+onGuardado?.();
+window.setTimeout(() => setMensajeGuardado(""), 2500);
     } catch (error) {
       console.error("ERROR INESPERADO:", error);
       alert("Ocurrió un error al guardar el odontograma.");
     }
   };
 
-  const exportarPDF = () => {
+const exportarPDF = async () => {
+  try {
     const doc = new jsPDF("p", "mm", "a4");
     const W = 210;
+    
     const margen = 15;
+    const anchoContenido = W - margen * 2;
     const centro = W / 2;
 
     const C = {
-      cyan: [8, 145, 178],
-      cyanDark: [14, 116, 144],
-      texto: [15, 23, 42],
-      texto2: [51, 65, 85],
-      texto3: [100, 116, 139],
-      borde: [226, 232, 240],
-      fondo: [248, 250, 252],
-      fondoAzul: [239, 246, 255],
-      sano: [34, 197, 94],
-      caries: [239, 68, 68],
-      restaurado: [59, 130, 246],
-      extraido: [100, 116, 139],
+      cyan: [8, 145, 178] as [number, number, number],
+      cyanDark: [14, 116, 144] as [number, number, number],
+      texto: [15, 23, 42] as [number, number, number],
+      texto2: [51, 65, 85] as [number, number, number],
+      texto3: [100, 116, 139] as [number, number, number],
+      borde: [226, 232, 240] as [number, number, number],
+      fondo: [248, 250, 252] as [number, number, number],
+      fondoAzul: [240, 249, 255] as [number, number, number],
+      blanco: [255, 255, 255] as [number, number, number],
     };
 
-    const obtenerColorEstado = (estado?: Estado): [number, number, number] => {
+    const fechaInforme = new Date().toLocaleDateString("es-PE", {
+      day: "2-digit",
+      month: "long",
+      year: "numeric",
+    });
+
+    const nombrePaciente = `${paciente.nombres} ${paciente.apellidos}`.trim();
+    const medicoPDF = medico?.trim() || "No especificado";
+    const denticionPDF =
+      denticion === "temporal"
+        ? "Dentición temporal"
+        : denticion === "mixta"
+          ? "Dentición mixta"
+          : "Dentición permanente";
+
+    // Carga el logotipo ubicado en public/clinica.jpg.
+    // Si el archivo no está disponible, el PDF se genera igualmente con el nombre de la clínica.
+    const cargarLogoClinica = async (): Promise<string | null> => {
+      return new Promise((resolve) => {
+        const imagen = new Image();
+
+        imagen.onload = () => {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = imagen.naturalWidth || imagen.width;
+            canvas.height = imagen.naturalHeight || imagen.height;
+            const contexto = canvas.getContext("2d");
+
+            if (!contexto || canvas.width === 0 || canvas.height === 0) {
+              resolve(null);
+              return;
+            }
+
+            // JPG no admite transparencia; se utiliza fondo blanco para conservar el logo.
+            contexto.fillStyle = "#FFFFFF";
+            contexto.fillRect(0, 0, canvas.width, canvas.height);
+            contexto.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", 0.94));
+          } catch (error) {
+            console.warn("No se pudo preparar el logotipo de la clínica:", error);
+            resolve(null);
+          }
+        };
+
+        imagen.onerror = () => resolve(null);
+        imagen.src = "/clinica.jpg";
+      });
+    };
+
+    // Convierte el odontograma vectorial SVG a PNG para insertarlo con nitidez en jsPDF.
+    const convertirSvgAPng = async (svg: string): Promise<string> => {
+      return new Promise((resolve, reject) => {
+        const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const imagen = new Image();
+
+        imagen.onload = () => {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = 2400;
+            canvas.height = 1320;
+            const contexto = canvas.getContext("2d");
+
+            if (!contexto) {
+              throw new Error("No se pudo preparar el lienzo del odontograma.");
+            }
+
+            contexto.fillStyle = "#FFFFFF";
+            contexto.fillRect(0, 0, canvas.width, canvas.height);
+            contexto.drawImage(imagen, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            resolve(canvas.toDataURL("image/png"));
+          } catch (error) {
+            URL.revokeObjectURL(url);
+            reject(error);
+          }
+        };
+
+        imagen.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("No se pudo dibujar el odontograma para el PDF."));
+        };
+
+        imagen.src = url;
+      });
+    };
+
+    const colorEstadoSVG = (estado?: Estado): string => {
       switch (estado) {
-        case "sano": return [34, 197, 94];
-        case "caries": return [239, 68, 68];
-        case "restaurado": return [59, 130, 246];
-        case "extraido": return [107, 114, 128];
-        default: return [255, 255, 255];
+        case "sano":
+          return "#22c55e";
+        case "caries":
+          return "#ef4444";
+        case "restaurado":
+          return "#3b82f6";
+        case "extraido":
+          return "#6b7280";
+        default:
+          return "#FFFFFF";
       }
     };
 
-    doc.setFillColor(255, 255, 255);
-    doc.rect(0, 0, W, 297, "F");
+    // Respeta la misma clasificación FDI que Tooth.tsx.
+    const obtenerTipoDientePDF = (
+      numero: number
+    ): "incisivo" | "canino" | "premolar" | "molar" => {
+      const cuadrante = Math.floor(numero / 10);
+      const posicion = numero % 10;
+      const esTemporal = cuadrante >= 5 && cuadrante <= 8;
 
-    doc.setDrawColor(C.cyan[0], C.cyan[1], C.cyan[2]);
-    doc.setLineWidth(0.9);
-    const lx = margen + 5;
-    const ly = 11;
-    doc.line(lx - 3, ly + 1, lx - 2, ly + 8);
-    doc.line(lx - 2, ly + 8, lx, ly + 13);
-    doc.line(lx, ly + 13, lx + 2, ly + 8);
-    doc.line(lx + 2, ly + 8, lx + 3, ly + 1);
-    doc.line(lx - 3, ly + 1, lx - 1, ly);
-    doc.line(lx - 1, ly, lx, ly + 2);
-    doc.line(lx, ly + 2, lx + 1, ly);
-    doc.line(lx + 1, ly, lx + 3, ly + 1);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(15);
-    doc.setTextColor(C.cyanDark[0], C.cyanDark[1], C.cyanDark[2]);
-    doc.text("VILLA 920 DENTAL", margen + 12, 14);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6.5);
-    doc.setTextColor(C.texto3[0], C.texto3[1], C.texto3[2]);
-    doc.text("SALUD · ESTÉTICA · BIENESTAR", margen + 12, 19);
-
-    doc.setFontSize(6.2);
-    doc.text("Av. Javier Prado Este 996 - Of. 901 - San Isidro - Lima, 051", W - margen, 10, { align: "right" });
-    doc.text("Teléfono: +51 ____________________", W - margen, 15, { align: "right" });
-    doc.text("Documento clínico odontológico", W - margen, 20, { align: "right" });
-
-    doc.setDrawColor(C.cyan[0], C.cyan[1], C.cyan[2]);
-    doc.setLineWidth(0.8);
-    doc.line(margen, 25, W - margen, 25);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(16);
-    doc.setTextColor(C.texto[0], C.texto[1], C.texto[2]);
-    doc.text("ODONTOGRAMA CLÍNICO", centro, 37, { align: "center" });
-
-    doc.setFillColor(C.fondoAzul[0], C.fondoAzul[1], C.fondoAzul[2]);
-    doc.setDrawColor(C.borde[0], C.borde[1], C.borde[2]);
-    doc.setLineWidth(0.35);
-    doc.roundedRect(margen, 42, W - margen * 2, 23, 3, 3, "FD");
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(6.5);
-    doc.setTextColor(C.cyanDark[0], C.cyanDark[1], C.cyanDark[2]);
-    doc.text("PACIENTE", margen + 5, 48);
-    doc.text("DNI", margen + 5, 57);
-    doc.text("MÉDICO", 100, 48);
-    doc.text("FECHA", 100, 57);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.5);
-    doc.setTextColor(C.texto[0], C.texto[1], C.texto[2]);
-    doc.text(`${paciente.nombres} ${paciente.apellidos}`, margen + 25, 48);
-    doc.text(paciente.dni || "—", margen + 25, 57);
-    doc.text(`Dr. ${medico}`, 125, 48);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.text(new Date().toLocaleDateString("es-PE"), 125, 57);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(C.texto[0], C.texto[1], C.texto[2]);
-    doc.text("ODONTOGRAMA", centro, 75, { align: "center" });
-
-    const obtenerTipoDiente = (numero: number): "incisivo" | "canino" | "premolar" | "molar" => {
-      const n = numero % 10;
-      if (n === 1 || n === 2) return "incisivo";
-      if (n === 3) return "canino";
-      const esTemporal = Math.floor(numero / 10) >= 5;
-      if (!esTemporal && (n === 4 || n === 5)) return "premolar";
+      if (posicion === 1 || posicion === 2) return "incisivo";
+      if (posicion === 3) return "canino";
+      if (esTemporal) return "molar";
+      if (posicion === 4 || posicion === 5) return "premolar";
       return "molar";
     };
 
-    const dibujarCara = (puntos: [number, number][], estado?: Estado) => {
-      const color = obtenerColorEstado(estado);
-      doc.setFillColor(color[0], color[1], color[2]);
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineWidth(0.28);
-      doc.triangle(puntos[0][0], puntos[0][1], puntos[1][0], puntos[1][1], puntos[2][0], puntos[2][1], "F");
-      doc.triangle(puntos[0][0], puntos[0][1], puntos[2][0], puntos[2][1], puntos[3][0], puntos[3][1], "F");
-      for (let i = 0; i < 4; i += 1) {
-        const actual = puntos[i];
-        const siguiente = puntos[(i + 1) % 4];
-        doc.line(actual[0], actual[1], siguiente[0], siguiente[1]);
+    const dimensionesDientePDF = (
+      tipo: "incisivo" | "canino" | "premolar" | "molar"
+    ) => {
+      switch (tipo) {
+        case "incisivo":
+          return { width: 42, height: 62 };
+        case "canino":
+          return { width: 46, height: 66 };
+        case "premolar":
+          return { width: 54, height: 72 };
+        default:
+          return { width: 62, height: 82 };
       }
     };
 
-    const dibujarDiente = (numero: number, cx: number, y: number) => {
+    // Dibuja la misma silueta, raíces y cinco superficies de RealTooth.tsx.
+    const crearDienteSVG = (numero: number, centroX: number, inicioY: number) => {
+      const tipo = obtenerTipoDientePDF(numero);
+      const dimensiones = dimensionesDientePDF(tipo);
+      const escalaVisual = 1.2;
+      const escalaX = (dimensiones.width * escalaVisual) / 100;
+      const escalaY = (dimensiones.height * escalaVisual) / 140;
       const caras = datos[numero] || {};
-      const tipo = obtenerTipoDiente(numero);
-      let ancho = 10;
-      let corona = 10;
-      let raiz = 10;
-      if (tipo === "incisivo") { ancho = 8; corona = 9; raiz = 11; }
-      if (tipo === "canino") { ancho = 9; corona = 9; raiz = 12; }
-      if (tipo === "premolar") { ancho = 10; corona = 10; raiz = 10; }
-      if (tipo === "molar") { ancho = 11; corona = 11; raiz = 8; }
 
-      const x1 = cx - ancho / 2;
-      const x2 = cx + ancho / 2;
-      const coronaY = y;
-      const puntosCorona: [number, number][] = [
-        [x1 + 1, coronaY + 1],
-        [x1 + ancho * 0.28, coronaY],
-        [cx, coronaY + 0.7],
-        [x2 - ancho * 0.28, coronaY],
-        [x2 - 1, coronaY + 1],
-        [x2, coronaY + 3],
-        [x2 - 0.8, coronaY + corona - 1],
-        [cx, coronaY + corona],
-        [x1 + 0.8, coronaY + corona - 1],
-        [x1, coronaY + 3],
-      ];
+      return `
+        <g transform="translate(${centroX}, ${inicioY})">
+          <text x="${50 * escalaX}" y="-8" text-anchor="middle"
+            font-family="Arial, Helvetica, sans-serif" font-size="30"
+            font-weight="700" fill="#334155">${numero}</text>
+          <g transform="scale(${escalaX}, ${escalaY})">
+            <path d="M20 20 C20 8 35 4 50 10 C65 4 80 8 80 20 C82 38 76 60 68 76 C62 92 58 110 54 130 C52 136 48 136 46 130 C42 110 38 92 32 76 C24 60 18 38 20 20 Z"
+              fill="#FFFFFF" stroke="#444444" stroke-width="2" />
 
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineWidth(0.45);
-      for (let i = 1; i < puntosCorona.length - 1; i += 1) {
-        doc.triangle(
-          puntosCorona[0][0], puntosCorona[0][1],
-          puntosCorona[i][0], puntosCorona[i][1],
-          puntosCorona[i + 1][0], puntosCorona[i + 1][1],
-          "F"
-        );
-      }
-
-      const yTop = coronaY + 2.5;
-      const yMiddle = coronaY + corona * 0.48;
-      const yBottom = coronaY + corona * 0.76;
-      const xi = cx - ancho * 0.25;
-      const xd = cx + ancho * 0.25;
-
-      dibujarCara([[x1 + 1.3, yTop], [x2 - 1.3, yTop], [xd, yMiddle], [xi, yMiddle]], caras.top);
-      dibujarCara([[x1 + 0.8, yMiddle], [xi, yMiddle], [xi, yBottom], [x1 + 0.8, yBottom - 0.5]], caras.left);
-      dibujarCara([[xi, yMiddle], [xd, yMiddle], [xd, yBottom], [xi, yBottom]], caras.center);
-      dibujarCara([[xd, yMiddle], [x2 - 0.8, yMiddle + 0.2], [x2 - 0.8, yBottom - 0.5], [xd, yBottom]], caras.right);
-      dibujarCara([[xi, yBottom], [xd, yBottom], [x2 - 1.2, coronaY + corona - 1], [x1 + 1.2, coronaY + corona - 1]], caras.bottom);
-
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineWidth(0.4);
-      if (tipo === "molar") {
-        doc.triangle(cx - 3, coronaY + corona, cx - 0.3, coronaY + corona, cx - 1.8, coronaY + corona + raiz, "F");
-        doc.triangle(cx + 0.3, coronaY + corona, cx + 3, coronaY + corona, cx + 1.8, coronaY + corona + raiz, "F");
-        doc.line(cx - 3, coronaY + corona, cx - 1.8, coronaY + corona + raiz);
-        doc.line(cx - 0.3, coronaY + corona, cx - 1.8, coronaY + corona + raiz);
-        doc.line(cx + 0.3, coronaY + corona, cx + 1.8, coronaY + corona + raiz);
-        doc.line(cx + 3, coronaY + corona, cx + 1.8, coronaY + corona + raiz);
-      } else {
-        doc.triangle(cx - ancho * 0.22, coronaY + corona, cx + ancho * 0.22, coronaY + corona, cx, coronaY + corona + raiz, "F");
-        doc.line(cx - ancho * 0.22, coronaY + corona, cx, coronaY + corona + raiz);
-        doc.line(cx + ancho * 0.22, coronaY + corona, cx, coronaY + corona + raiz);
-      }
-
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineWidth(0.45);
-      for (let i = 0; i < puntosCorona.length; i += 1) {
-        const actual = puntosCorona[i];
-        const siguiente = puntosCorona[(i + 1) % puntosCorona.length];
-        doc.line(actual[0], actual[1], siguiente[0], siguiente[1]);
-      }
-
-      const estaExtraido = Object.values(caras).some((estado) => estado === "extraido");
-      if (estaExtraido) {
-        doc.setDrawColor(71, 85, 105);
-        doc.setLineWidth(0.8);
-        doc.line(x1 - 0.8, coronaY - 0.5, x2 + 0.8, coronaY + corona + raiz);
-        doc.line(x2 + 0.8, coronaY - 0.5, x1 - 0.8, coronaY + corona + raiz);
-      }
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.2);
-      doc.setTextColor(30, 64, 175);
-      doc.text(String(numero), cx, coronaY - 2.5, { align: "center" });
+            <polygon points="35,20 65,20 58,38 42,38"
+              fill="${colorEstadoSVG(caras.top)}" stroke="#666666" stroke-width="1.3" />
+            <polygon points="22,42 42,38 42,76 26,72"
+              fill="${colorEstadoSVG(caras.left)}" stroke="#666666" stroke-width="1.3" />
+            <polygon points="42,38 58,38 58,76 42,76"
+              fill="${colorEstadoSVG(caras.center)}" stroke="#666666" stroke-width="1.3" />
+            <polygon points="58,38 78,42 74,72 58,76"
+              fill="${colorEstadoSVG(caras.right)}" stroke="#666666" stroke-width="1.3" />
+            <polygon points="42,76 58,76 65,95 35,95"
+              fill="${colorEstadoSVG(caras.bottom)}" stroke="#666666" stroke-width="1.3" />
+          </g>
+        </g>
+      `;
     };
 
-    const posicionesY = [84, 111, 138, 165];
-    gruposDientesActivos.forEach((grupo, fila) => {
+    // Organiza las piezas por los mismos cuatro cuadrantes utilizados en pantalla.
+    const etiquetasGrupos: Record<string, string> = {
+      "superior-derecho": "SUPERIOR DERECHO",
+      "superior-izquierdo": "SUPERIOR IZQUIERDO",
+      "inferior-derecho": "INFERIOR DERECHO",
+      "inferior-izquierdo": "INFERIOR IZQUIERDO",
+    };
+
+    const svgAncho = 1800;
+    const svgAlto = 990;
+    const altoFila = 242;
+    const partesSVG: string[] = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${svgAncho}" height="${svgAlto}" viewBox="0 0 ${svgAncho} ${svgAlto}">`,
+      `<rect x="0" y="0" width="${svgAncho}" height="${svgAlto}" fill="#FFFFFF"/>`,
+    ];
+
+    gruposDientesActivos.forEach((grupo, indiceGrupo) => {
+      const yFila = 8 + indiceGrupo * altoFila;
+      partesSVG.push(
+        `<rect x="12" y="${yFila}" width="1776" height="226" rx="20" fill="#F8FAFC" stroke="#DCE5ED" stroke-width="2"/>`
+      );
+      partesSVG.push(
+        `<text x="42" y="${yFila + 38}" font-family="Arial, Helvetica, sans-serif" font-size="25" font-weight="700" letter-spacing="1.5" fill="#0E7490">${etiquetasGrupos[grupo.id] || grupo.nombre.toUpperCase()}</text>`
+      );
+      partesSVG.push(
+        `<line x1="42" y1="${yFila + 49}" x2="1758" y2="${yFila + 49}" stroke="#DCE5ED" stroke-width="2"/>`
+      );
+
       const cantidad = grupo.dientes.length;
-      if (cantidad === 0) return;
-      const espacioFila = cantidad > 8 ? 12 : 13;
-      const inicioFila = centro - (espacioFila * (cantidad - 1)) / 2;
-      grupo.dientes.forEach((diente, index) => {
-        dibujarDiente(diente, inicioFila + index * espacioFila, posicionesY[fila]);
+      if (cantidad === 0) {
+        partesSVG.push(
+          `<text x="900" y="${yFila + 145}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="26" fill="#94A3B8">Sin piezas seleccionadas en este cuadrante</text>`
+        );
+        return;
+      }
+
+      const paso = 130;
+      const anchoTotal = (cantidad - 1) * paso;
+      const inicioX = (svgAncho - anchoTotal) / 2;
+
+      grupo.dientes.forEach((numero, indiceDiente) => {
+        partesSVG.push(
+          crearDienteSVG(numero, inicioX + indiceDiente * paso, yFila + 91)
+        );
       });
     });
 
-    doc.setFillColor(C.fondoAzul[0], C.fondoAzul[1], C.fondoAzul[2]);
-    doc.setDrawColor(C.borde[0], C.borde[1], C.borde[2]);
-    doc.roundedRect(margen, 193, W - margen * 2, 13, 2.5, 2.5, "FD");
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(C.texto[0], C.texto[1], C.texto[2]);
-    doc.text("LEYENDA CLÍNICA", margen + 5, 201);
+    partesSVG.push("</svg>");
 
-    const leyenda = [
-      { nombre: "Sano", color: C.sano, x: 64 },
-      { nombre: "Caries", color: C.caries, x: 100 },
-      { nombre: "Restaurado", color: C.restaurado, x: 137 },
-      { nombre: "Extraído", color: C.extraido, x: 176 },
-    ];
-    leyenda.forEach((item) => {
-      doc.setFillColor(item.color[0], item.color[1], item.color[2]);
-      doc.setDrawColor(203, 213, 225);
-      doc.roundedRect(item.x, 197.5, 5, 5, 1, 1, "FD");
+    const logoData = await cargarLogoClinica();
+    const odontogramaPNG = await convertirSvgAPng(partesSVG.join(""));
+
+    // Encabezado de la primera página: logotipo real y marca de la clínica.
+    const dibujarEncabezado = (continuacion = false) => {
+      doc.setFillColor(...C.blanco);
+      doc.rect(0, 0, W, 31, "F");
+
+      let inicioMarcaX = margen;
+
+      if (logoData) {
+        const propiedades = doc.getImageProperties(logoData);
+        const maxAnchoLogo = 23;
+        const maxAltoLogo = 18;
+        const escalaLogo = Math.min(
+          maxAnchoLogo / propiedades.width,
+          maxAltoLogo / propiedades.height
+        );
+        const anchoLogo = propiedades.width * escalaLogo;
+        const altoLogo = propiedades.height * escalaLogo;
+        doc.addImage(
+          logoData,
+          "JPEG",
+          margen,
+          5 + (19 - altoLogo) / 2,
+          anchoLogo,
+          altoLogo
+        );
+        inicioMarcaX = margen + maxAnchoLogo + 5;
+      }
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(14);
+      doc.setTextColor(...C.cyanDark);
+      doc.text("VILLA 920 DENTAL", inicioMarcaX, 12);
+
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
-      doc.setTextColor(C.texto2[0], C.texto2[1], C.texto2[2]);
-      doc.text(item.nombre, item.x + 8, 201.5);
-    });
+      doc.setFontSize(6.5);
+      doc.setTextColor(...C.texto3);
+      doc.text("SALUD · ESTÉTICA · BIENESTAR", inicioMarcaX, 18);
 
-    const anchoCaja = (W - margen * 2 - 4) / 2;
-    doc.setFillColor(C.fondo[0], C.fondo[1], C.fondo[2]);
-    doc.setDrawColor(C.borde[0], C.borde[1], C.borde[2]);
-    doc.roundedRect(margen, 211, anchoCaja, 22, 2.5, 2.5, "FD");
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(C.cyanDark[0], C.cyanDark[1], C.cyanDark[2]);
-    doc.text("DIAGNÓSTICO", margen + 5, 218);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6.8);
-    doc.setTextColor(C.texto2[0], C.texto2[1], C.texto2[2]);
-    const diagnosticoLineas = doc.splitTextToSize(diagnostico || "Sin diagnóstico", anchoCaja - 10);
-    doc.text(diagnosticoLineas.slice(0, 2), margen + 5, 224);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.2);
+      doc.setTextColor(...C.texto3);
+      doc.text("Av. Javier Prado Este 996 · Of. 901 · San Isidro · Lima", W - margen, 10, {
+        align: "right",
+      });
+      doc.text(
+        continuacion ? "Informe odontológico · Continuación" : "Documento clínico odontológico",
+        W - margen,
+        17,
+        { align: "right" }
+      );
 
-    const xObservaciones = margen + anchoCaja + 4;
-    doc.setFillColor(C.fondo[0], C.fondo[1], C.fondo[2]);
-    doc.setDrawColor(C.borde[0], C.borde[1], C.borde[2]);
-    doc.roundedRect(xObservaciones, 211, anchoCaja, 22, 2.5, 2.5, "FD");
+      doc.setDrawColor(...C.cyan);
+      doc.setLineWidth(0.7);
+      doc.line(margen, 27, W - margen, 27);
+    };
+
+    let y = 34;
+
+    dibujarEncabezado();
+
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(C.cyanDark[0], C.cyanDark[1], C.cyanDark[2]);
-    doc.text("OBSERVACIONES CLÍNICAS", xObservaciones + 5, 218);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6.8);
-    doc.setTextColor(C.texto2[0], C.texto2[1], C.texto2[2]);
-    const observacionesLineas = doc.splitTextToSize(observaciones || "Sin observaciones clínicas.", anchoCaja - 10);
-    doc.text(observacionesLineas.slice(0, 2), xObservaciones + 5, 224);
+    doc.setFontSize(15);
+    doc.setTextColor(...C.texto);
+    doc.text("ODONTOGRAMA CLÍNICO", centro, y, { align: "center" });
+    y += 7;
+
+    // Datos de identificación del paciente y profesional.
+    doc.setFillColor(...C.fondoAzul);
+    doc.setDrawColor(...C.borde);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(margen, y, anchoContenido, 27, 2.5, 2.5, "FD");
+
+    const col1 = margen + 5;
+    const col2 = margen + 94;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.2);
+    doc.setTextColor(...C.cyanDark);
+    doc.text("PACIENTE", col1, y + 6);
+    doc.text("DNI", col2, y + 6);
+    doc.text("ODONTÓLOGO", col1, y + 17);
+    doc.text("FECHA DE EMISIÓN", col2, y + 17);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
-    doc.setTextColor(C.cyanDark[0], C.cyanDark[1], C.cyanDark[2]);
-    doc.text("RESUMEN ODONTOLÓGICO", margen, 241);
+    doc.setTextColor(...C.texto);
+    doc.text(doc.splitTextToSize(nombrePaciente || "No especificado", 82), col1, y + 11);
+    doc.text(String(paciente.dni || "—"), col2, y + 11);
 
-    const dibujarIconoDiente = (x: number, y: number, color: [number, number, number]) => {
-      doc.setFillColor(color[0], color[1], color[2]);
-      doc.roundedRect(x - 3, y - 4.5, 6, 7, 1.8, 1.8, "F");
-      doc.triangle(x - 2.7, y + 1.5, x - 0.3, y + 1.5, x - 1.5, y + 7, "F");
-      doc.triangle(x + 0.3, y + 1.5, x + 2.7, y + 1.5, x + 1.5, y + 7, "F");
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(x + 0.8, y - 3.2, 0.9, 2.2, 0.4, 0.4, "F");
-    };
-
-    const dibujarTarjetaResumen = (x: number, titulo: string, valor: number, color: number[]) => {
-      const ancho = 43;
-      const alto = 20;
-      const fondoColor = [
-        Math.min(255, color[0] + 205),
-        Math.min(255, color[1] + 205),
-        Math.min(255, color[2] + 205),
-      ];
-      doc.setFillColor(fondoColor[0], fondoColor[1], fondoColor[2]);
-      doc.setDrawColor(color[0], color[1], color[2]);
-      doc.setLineWidth(0.25);
-      doc.roundedRect(x, 245, ancho, alto, 2.5, 2.5, "FD");
-      dibujarIconoDiente(x + 8, 254, color as [number, number, number]);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(5.8);
-      doc.setTextColor(C.texto2[0], C.texto2[1], C.texto2[2]);
-      doc.text(titulo, x + 15, 251.5);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(11);
-      doc.setTextColor(color[0], color[1], color[2]);
-      doc.text(String(valor), x + 15, 260);
-    };
-
-    dibujarTarjetaResumen(margen, "Sanos", resumen.sano, C.sano);
-    dibujarTarjetaResumen(margen + 44, "Caries", resumen.caries, C.caries);
-    dibujarTarjetaResumen(margen + 88, "Restaurados", resumen.restaurado, C.restaurado);
-    dibujarTarjetaResumen(margen + 132, "Extraídos", resumen.extraido, C.extraido);
-
-    // Se conserva el resumen odontológico y se omite el bloque de firma.
-    doc.setDrawColor(C.borde[0], C.borde[1], C.borde[2]);
-    doc.setLineWidth(0.25);
-    doc.line(margen, 291, W - margen, 291);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(5.5);
-    doc.setTextColor(C.texto3[0], C.texto3[1], C.texto3[2]);
-    doc.text("VILLA 920 DENTAL · Documento clínico odontológico", centro, 295, { align: "center" });
+    doc.setFontSize(7.5);
+    doc.setTextColor(...C.texto2);
+    doc.text(doc.splitTextToSize(medicoPDF, 82), col1, y + 22);
+    doc.text(fechaInforme, col2, y + 22);
 
-    const apellidoArchivo = paciente.apellidos.trim().replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]+/g, "_");
+    y += 32;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(...C.texto);
+    doc.text("REGISTRO DENTAL", margen, y);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.8);
+    doc.setTextColor(...C.texto3);
+    doc.text(
+      `${denticionPDF} · ${dientesActivos.length} piezas representadas · Numeración FDI`,
+      W - margen,
+      y,
+      { align: "right" }
+    );
+
+    y += 3;
+    const altoOdontograma = (anchoContenido * svgAlto) / svgAncho;
+    doc.addImage(
+      odontogramaPNG,
+      "PNG",
+      margen,
+      y,
+      anchoContenido,
+      altoOdontograma
+    );
+    y += altoOdontograma + 3;
+
+    // Construye el detalle de piezas que tienen estados distintos de "sano".
+    // Las superficies y colores salen del mismo objeto datos utilizado por Tooth.
+    const ordenCaras: CaraDental[] = ["top", "right", "bottom", "left", "center"];
+    const etiquetasEstado: Record<Estado, string> = {
+      sano: "Sano",
+      caries: "Caries",
+      restaurado: "Restaurado",
+      extraido: "Extraído",
+    };
+
+    const hallazgosPorPieza = dientesActivos
+      .map((numero) => {
+        const carasConHallazgo = ordenCaras
+          .map((cara) => ({ cara, estado: datos[numero]?.[cara] }))
+          .filter(
+            (item): item is { cara: CaraDental; estado: Estado } =>
+              Boolean(item.estado) && item.estado !== "sano"
+          );
+
+        if (carasConHallazgo.length === 0) return null;
+
+        const estadosUnicos = Array.from(
+          new Set(carasConHallazgo.map((item) => item.estado))
+        );
+
+        const detalle = estadosUnicos
+          .map((estado) => {
+            const superficies = carasConHallazgo
+              .filter((item) => item.estado === estado)
+              .map((item) => obtenerEtiquetaSuperficie(numero, item.cara));
+            return `${etiquetasEstado[estado]}: ${superficies.join(", ")}`;
+          })
+          .join(" · ");
+
+        return {
+          numero,
+          estado: estadosUnicos.map((estado) => etiquetasEstado[estado]).join(", "),
+          detalle,
+        };
+      })
+      .filter(
+        (item): item is { numero: number; estado: string; detalle: string } => item !== null
+      );
+
+    const dibujarEncabezadoContinuacion = () => {
+      doc.addPage();
+      dibujarEncabezado(true);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10);
+      doc.setTextColor(...C.texto);
+      doc.text("ODONTOGRAMA CLÍNICO · CONTINUACIÓN", margen, 37);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7);
+      doc.setTextColor(...C.texto3);
+      doc.text(nombrePaciente, W - margen, 37, { align: "right" });
+      y = 44;
+    };
+
+    const dibujarTituloTabla = (continuacion = false) => {
+      if (y + 13 > 280) dibujarEncabezadoContinuacion();
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(...C.texto);
+      doc.text(
+        continuacion ? "PIEZAS DENTALES CON HALLAZGOS · CONTINUACIÓN" : "PIEZAS DENTALES CON HALLAZGOS",
+        margen,
+        y + 5
+      );
+      y += 9;
+
+      const xPieza = margen;
+      const xEstado = margen + 24;
+      const xDetalle = margen + 69;
+      const altoCabecera = 8;
+
+      doc.setFillColor(...C.cyanDark);
+      doc.roundedRect(margen, y, anchoContenido, altoCabecera, 1.5, 1.5, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text("PIEZA", xPieza + 3, y + 5.3);
+      doc.text("ESTADO", xEstado + 3, y + 5.3);
+      doc.text("SUPERFICIES REGISTRADAS", xDetalle + 3, y + 5.3);
+      y += altoCabecera + 2;
+    };
+
+    if (y + 15 > 280) dibujarEncabezadoContinuacion();
+    dibujarTituloTabla();
+
+    if (hallazgosPorPieza.length === 0) {
+      doc.setFillColor(...C.fondo);
+      doc.setDrawColor(...C.borde);
+      doc.roundedRect(margen, y, anchoContenido, 14, 2, 2, "FD");
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7);
+      doc.setTextColor(...C.texto2);
+      doc.text(
+        "No hay piezas con estados distintos de sano registrados en este odontograma.",
+        margen + 5,
+        y + 8.5
+      );
+      y += 19;
+    } else {
+      const xPieza = margen;
+      const xEstado = margen + 24;
+      const xDetalle = margen + 69;
+      const anchoEstado = 41;
+      const anchoDetalle = anchoContenido - 73;
+
+      hallazgosPorPieza.forEach((hallazgo, indice) => {
+        const estadoLineas = doc.splitTextToSize(hallazgo.estado, anchoEstado - 5);
+        const detalleLineas = doc.splitTextToSize(hallazgo.detalle, anchoDetalle - 5);
+        const cantidadLineas = Math.max(estadoLineas.length, detalleLineas.length);
+        const altoFila = Math.max(8, cantidadLineas * 3.7 + 3.5);
+
+        if (y + altoFila > 280) {
+          dibujarEncabezadoContinuacion();
+          dibujarTituloTabla(true);
+        }
+
+        doc.setFillColor(
+          ...(indice % 2 === 0 ? [248, 250, 252] : [255, 255, 255]) as [number, number, number]
+        );
+        doc.setDrawColor(...C.borde);
+        doc.setLineWidth(0.2);
+        doc.roundedRect(margen, y, anchoContenido, altoFila, 1, 1, "FD");
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7);
+        doc.setTextColor(...C.texto);
+        doc.text(String(hallazgo.numero), xPieza + 4, y + 5.2);
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6.5);
+        doc.setTextColor(...C.cyanDark);
+        doc.text(estadoLineas, xEstado + 3, y + 4.8);
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(6.5);
+        doc.setTextColor(...C.texto2);
+        doc.text(detalleLineas, xDetalle + 3, y + 4.8);
+
+        y += altoFila + 1;
+      });
+      y += 3;
+    }
+
+    // Bloques clínicos con salto de página automático cuando el texto es extenso.
+    const dibujarBloqueClinico = (titulo: string, contenido: string) => {
+      const texto = contenido?.trim() || "Sin información registrada.";
+      const lineas = doc.splitTextToSize(texto, anchoContenido - 10);
+      const maxLineasPorBloque = 9;
+
+      for (let inicio = 0; inicio < lineas.length; inicio += maxLineasPorBloque) {
+        const fragmento = lineas.slice(inicio, inicio + maxLineasPorBloque);
+        const altoBloque = 11 + fragmento.length * 4.1;
+
+        if (y + altoBloque > 280) {
+          dibujarEncabezadoContinuacion();
+        }
+
+        doc.setFillColor(...C.fondo);
+        doc.setDrawColor(...C.borde);
+        doc.roundedRect(margen, y, anchoContenido, altoBloque, 2, 2, "FD");
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7);
+        doc.setTextColor(...C.cyanDark);
+        doc.text(
+          inicio === 0 ? titulo : `${titulo} · CONTINUACIÓN`,
+          margen + 5,
+          y + 5
+        );
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7);
+        doc.setTextColor(...C.texto2);
+        doc.text(fragmento, margen + 5, y + 10);
+
+        y += altoBloque + 4;
+      }
+    };
+
+    dibujarBloqueClinico("DIAGNÓSTICO", diagnostico);
+    dibujarBloqueClinico("OBSERVACIONES CLÍNICAS", observaciones);
+
+    // Pie institucional en todas las páginas. No se incluye bloque de firma.
+    const totalPaginas = doc.getNumberOfPages();
+    for (let pagina = 1; pagina <= totalPaginas; pagina += 1) {
+      doc.setPage(pagina);
+      doc.setDrawColor(...C.borde);
+      doc.setLineWidth(0.25);
+      doc.line(margen, 289, W - margen, 289);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(5.8);
+      doc.setTextColor(...C.texto3);
+      doc.text("VILLA 920 DENTAL · Documento clínico odontológico", margen, 293);
+      doc.text(`Página ${pagina} de ${totalPaginas}`, W - margen, 293, {
+        align: "right",
+      });
+    }
+
+    const apellidoArchivo = paciente.apellidos
+      .trim()
+      .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]+/g, "_");
     doc.save(`odontograma-${apellidoArchivo || "paciente"}.pdf`);
-  };
+
+    if (!logoData) {
+      console.warn(
+        "No se encontró public/clinica.jpg. El PDF se exportó sin el logotipo; verifica el nombre y la ubicación del archivo."
+      );
+    }
+  } catch (error) {
+    console.error("Error al generar el PDF del odontograma:", error);
+    alert(
+      "No se pudo generar el PDF del odontograma. Revisa la consola del navegador para conocer el detalle."
+    );
+  }
+};
+
+
+
+
+
+
+
+
+
+
 
   const resumen = {
     sano: 0,

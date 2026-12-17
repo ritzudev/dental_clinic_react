@@ -114,66 +114,160 @@ export const HorariosPanel: React.FC = () => {
     }
   };
 
-  const handleCreateHorarios = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newHorarioForm.medico_id) {
-      setSubmitError('Debes seleccionar un médico.');
-      return;
-    }
 
-    if (newHorarioForm.dias.length === 0) {
-      setSubmitError('Debes seleccionar al menos un día de atención.');
-      return;
-    }
 
-    if (!newHorarioForm.hora_inicio || !newHorarioForm.hora_fin) {
-      setSubmitError('Las horas de inicio y fin son requeridas.');
-      return;
-    }
+// =====================================================
+// CONVERTIR HORA A MINUTOS
+// =====================================================
+const horaEnMinutos = (hora: string): number => {
+  const [horas, minutos] = hora.slice(0, 5).split(':').map(Number);
+  return horas * 60 + minutos;
+};
 
-    setIsSubmitting(true);
-    setSubmitError('');
-    setSubmitMessage('');
 
-    try {
-      const horariosAInsertar = newHorarioForm.dias.map(dia => ({
-        medico_id: Number(newHorarioForm.medico_id),
+// =====================================================
+// VERIFICAR SI EXISTE UN HORARIO SUPERPUESTO
+// =====================================================
+const existeCruceHorario = async (
+  medicoId: number,
+  dia: string,
+  horaInicio: string,
+  horaFin: string,
+  excluirHorarioId?: number
+): Promise<boolean> => {
+
+  let query = supabase
+    .from('horarios')
+    .select('id, hora_inicio, hora_fin')
+    .eq('medico_id', medicoId)
+    .eq('dia', dia);
+
+  // Si estamos editando, excluimos el horario actual.
+  if (excluirHorarioId !== undefined) {
+    query = query.neq('id', excluirHorarioId);
+  }
+
+  const { data, error } = await query;
+
+  if (error) {
+    throw error;
+  }
+
+  const nuevoInicio = horaEnMinutos(horaInicio);
+  const nuevoFin = horaEnMinutos(horaFin);
+
+  return (data || []).some((horario) => {
+    const inicioExistente = horaEnMinutos(horario.hora_inicio);
+    const finExistente = horaEnMinutos(horario.hora_fin);
+
+    // Detectar si los dos turnos se superponen.
+    return (
+      nuevoInicio < finExistente &&
+      nuevoFin > inicioExistente
+    );
+  });
+};
+
+
+
+
+
+const handleCreateHorarios = async (e: React.FormEvent) => {
+  e.preventDefault();
+
+  if (!newHorarioForm.medico_id) {
+    setSubmitError('Debes seleccionar un médico.');
+    return;
+  }
+
+  if (newHorarioForm.dias.length === 0) {
+    setSubmitError('Debes seleccionar al menos un día de atención.');
+    return;
+  }
+
+  if (!newHorarioForm.hora_inicio || !newHorarioForm.hora_fin) {
+    setSubmitError('Las horas de inicio y fin son requeridas.');
+    return;
+  }
+
+  const inicio = horaEnMinutos(newHorarioForm.hora_inicio);
+  const fin = horaEnMinutos(newHorarioForm.hora_fin);
+
+  if (fin <= inicio) {
+    setSubmitError('La hora de fin debe ser posterior a la hora de inicio.');
+    return;
+  }
+
+  setIsSubmitting(true);
+  setSubmitError('');
+  setSubmitMessage('');
+
+  try {
+    const medicoId = Number(newHorarioForm.medico_id);
+
+    // Comprobar cada día seleccionado antes de guardar.
+    for (const dia of newHorarioForm.dias) {
+      const existeCruce = await existeCruceHorario(
+        medicoId,
         dia,
-        hora_inicio: newHorarioForm.hora_inicio,
-        hora_fin: newHorarioForm.hora_fin,
-      }));
+        newHorarioForm.hora_inicio,
+        newHorarioForm.hora_fin
+      );
 
-      const { error } = await supabase
-        .from('horarios')
-        .insert(horariosAInsertar);
-
-      if (error) {
-        setSubmitError(error.message);
+      if (existeCruce) {
+        setSubmitError(
+          `El médico ya tiene un horario que se superpone el día ${dia}. Modifica el turno para continuar.`
+        );
         return;
       }
-
-      setSubmitMessage('¡Horarios creados con éxito!');
-      
-      setNewHorarioForm({
-        medico_id: '',
-        dias: [],
-        hora_inicio: '08:00',
-        hora_fin: '13:00',
-      });
-
-      await fetchMedicosConHorarios();
-
-      setTimeout(() => {
-        setShowCreateModal(false);
-        setSubmitMessage('');
-      }, 1500);
-
-    } catch (err) {
-      setSubmitError('Ocurrió un error inesperado al registrar los horarios.');
-    } finally {
-      setIsSubmitting(false);
     }
-  };
+
+    const horariosAInsertar = newHorarioForm.dias.map((dia) => ({
+      medico_id: medicoId,
+      dia,
+      hora_inicio: newHorarioForm.hora_inicio,
+      hora_fin: newHorarioForm.hora_fin,
+    }));
+
+    const { error } = await supabase
+      .from('horarios')
+      .insert(horariosAInsertar);
+
+    if (error) {
+      console.error('Error al registrar horarios:', error);
+      setSubmitError(error.message);
+      return;
+    }
+
+    setSubmitMessage('¡Horarios creados con éxito!');
+
+    setNewHorarioForm({
+      medico_id: '',
+      dias: [],
+      hora_inicio: '08:00',
+      hora_fin: '13:00',
+    });
+
+    await fetchMedicosConHorarios();
+
+    setTimeout(() => {
+      setShowCreateModal(false);
+      setSubmitMessage('');
+    }, 1500);
+
+  } catch (error: any) {
+    console.error('Error al validar o registrar horarios:', error);
+
+    setSubmitError(
+      error?.message || 'Ocurrió un error inesperado al registrar los horarios.'
+    );
+  } finally {
+    setIsSubmitting(false);
+  }
+};
+
+
+
 
   const openEdit = (horario: Horario, medico: Medico) => {
     setSelectedHorario(horario);
@@ -190,48 +284,86 @@ export const HorariosPanel: React.FC = () => {
     setShowEditModal(true);
   };
 
-  const handleUpdateHorario = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedHorario?.id) return;
 
-    if (!editHorarioForm.hora_inicio || !editHorarioForm.hora_fin) {
-      setSubmitError('Las horas de inicio y fin son obligatorias.');
+
+
+
+const handleUpdateHorario = async (e: React.FormEvent) => {
+  e.preventDefault();
+
+  if (!selectedHorario?.id) return;
+
+  if (!editHorarioForm.hora_inicio || !editHorarioForm.hora_fin) {
+    setSubmitError('Las horas de inicio y fin son obligatorias.');
+    return;
+  }
+
+  const inicio = horaEnMinutos(editHorarioForm.hora_inicio);
+  const fin = horaEnMinutos(editHorarioForm.hora_fin);
+
+  if (fin <= inicio) {
+    setSubmitError('La hora de fin debe ser posterior a la hora de inicio.');
+    return;
+  }
+
+  setIsSubmitting(true);
+  setSubmitError('');
+  setSubmitMessage('');
+
+  try {
+    const existeCruce = await existeCruceHorario(
+      editHorarioForm.medico_id,
+      editHorarioForm.dia,
+      editHorarioForm.hora_inicio,
+      editHorarioForm.hora_fin,
+      selectedHorario.id
+    );
+
+    if (existeCruce) {
+      setSubmitError(
+        `El médico ya tiene otro horario que se superpone el día ${editHorarioForm.dia}.`
+      );
       return;
     }
 
-    setIsSubmitting(true);
-    setSubmitError('');
-    setSubmitMessage('');
+    const { error } = await supabase
+      .from('horarios')
+      .update({
+        dia: editHorarioForm.dia,
+        hora_inicio: editHorarioForm.hora_inicio,
+        hora_fin: editHorarioForm.hora_fin
+      })
+      .eq('id', selectedHorario.id);
 
-    try {
-      const { error } = await supabase
-        .from('horarios')
-        .update({
-          dia: editHorarioForm.dia,
-          hora_inicio: editHorarioForm.hora_inicio,
-          hora_fin: editHorarioForm.hora_fin
-        })
-        .eq('id', selectedHorario.id);
-
-      if (error) {
-        setSubmitError(error.message);
-        return;
-      }
-
-      setSubmitMessage('¡Horario actualizado!');
-      await fetchMedicosConHorarios();
-
-      setTimeout(() => {
-        setShowEditModal(false);
-        setSubmitMessage('');
-      }, 1500);
-
-    } catch (err) {
-      setSubmitError('Ocurrió un error al actualizar los datos.');
-    } finally {
-      setIsSubmitting(false);
+    if (error) {
+      console.error('Error al actualizar horario:', error);
+      setSubmitError(error.message);
+      return;
     }
-  };
+
+    setSubmitMessage('¡Horario actualizado correctamente!');
+
+    await fetchMedicosConHorarios();
+
+    setTimeout(() => {
+      setShowEditModal(false);
+      setSubmitMessage('');
+    }, 1500);
+
+  } catch (error: any) {
+    console.error('Error al validar o actualizar horario:', error);
+
+    setSubmitError(
+      error?.message || 'Ocurrió un error al actualizar el horario.'
+    );
+  } finally {
+    setIsSubmitting(false);
+  }
+};
+
+
+
+
 
   const openDelete = (horario: Horario, medico: Medico) => {
     setSelectedHorario(horario);
@@ -433,7 +565,7 @@ export const HorariosPanel: React.FC = () => {
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                   Disponible
                 </span>
-                <span className="font-mono text-[10px]">{medico.horarios?.length || 0} Días</span>
+                <span className="font-mono text-[10px]">{medico.horarios?.length || 0} Turnos</span>
               </div>
             </div>
           ))}

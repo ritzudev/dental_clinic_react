@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect } from 'react';
 import { supabase } from './lib/supabase';
 import { AdminLayout } from './layouts/AdminLayout';
@@ -6,6 +7,7 @@ import { LoginForm } from './components/LoginForm';
 import { RegisterForm } from './components/RegisterForm';
 import { DashboardPanel } from './components/DashboardPanel';
 import { PacientesPanel } from './components/PacientesPanel';
+import NuevaAtencion from './components/NuevaAtencion';
 import { MedicosPanel } from './components/MedicosPanel';
 import { HorariosPanel } from './components/HorariosPanel';
 import { CitasPanel } from './components/CitasPanel';
@@ -16,54 +18,59 @@ import { PlanTratamientoPanel } from './components/PlanTratamientoPanel';
 import PagosPanel from './components/PagosPanel';
 import { Loader2 } from 'lucide-react';
 
-
 import PacienteDetalle from './pages/PacienteDetalle';
-
 
 export const App: React.FC = () => {
   const [view, setView] = useState<string>('loading');
   const [sessionChecked, setSessionChecked] = useState(false);
-useEffect(() => {
-  if (
-    view !== 'loading' &&
-    view !== 'landing' &&
-    view !== 'login' &&
-    view !== 'register'
-  ) {
-    localStorage.setItem('current-view', view);
-  }
-}, [view]);
+
+  useEffect(() => {
+    if (
+      view !== 'loading' &&
+      view !== 'landing' &&
+      view !== 'login' &&
+      view !== 'register'
+    ) {
+      localStorage.setItem('current-view', view);
+    }
+  }, [view]);
+
   useEffect(() => {
     const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
       // Control de sesión inicial
       if (session && session.user) {
-  const savedView =
-    localStorage.getItem('current-view') || 'dashboard';
+        const savedView =
+          localStorage.getItem('current-view') || 'dashboard';
 
-  setView(savedView);
-} else {
-  setView('landing');
-}
+        setView(savedView);
+      } else {
+        setView('landing');
+      }
+
       setSessionChecked(true);
     };
 
     checkSession();
 
     // Escuchar cambios de autenticación
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-  if (sessionChecked) {
-    if (session) {
-      const savedView =
-  localStorage.getItem('current-view') || 'dashboard';
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (sessionChecked) {
+        if (session) {
+          const savedView =
+            localStorage.getItem('current-view') || 'dashboard';
 
-      setView(savedView);
-    } else {
-      setView('landing');
-    }
-  }
-});
+          setView(savedView);
+        } else {
+          setView('landing');
+        }
+      }
+    });
 
     return () => {
       subscription.unsubscribe();
@@ -76,7 +83,9 @@ useEffect(() => {
       <div className="flex h-screen w-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="flex flex-col items-center gap-4">
           <Loader2 className="animate-spin h-12 w-12 text-cyan-500" />
-          <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Verificando sesión...</span>
+          <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">
+            Verificando sesión...
+          </span>
         </div>
       </div>
     );
@@ -95,7 +104,10 @@ useEffect(() => {
           <div className="absolute -bottom-[40%] -right-[20%] w-[80%] h-[80%] rounded-full bg-blue-400/10 dark:bg-blue-500/5 blur-[120px]"></div>
         </div>
         <div className="relative z-10 w-full max-w-md flex justify-center">
-          <LoginForm onSuccess={() => setView('dashboard')} setView={setView} />
+          <LoginForm
+            onSuccess={() => setView('dashboard')}
+            setView={setView}
+          />
         </div>
       </div>
     );
@@ -109,31 +121,44 @@ useEffect(() => {
           <div className="absolute -bottom-[40%] -right-[20%] w-[80%] h-[80%] rounded-full bg-blue-400/10 dark:bg-blue-500/5 blur-[120px]"></div>
         </div>
         <div className="relative z-10 w-full max-w-md flex justify-center">
-          <RegisterForm onSuccess={() => setView('dashboard')} setView={setView} />
+          <RegisterForm
+            onSuccess={() => setView('dashboard')}
+            setView={setView}
+          />
         </div>
       </div>
     );
   }
 
+  console.log('VIEW ACTUAL:', view);
 
-  console.log("VIEW ACTUAL:", view);
   // Rutas privadas (Administración) envueltas en AdminLayout
   return (
     <AdminLayout currentView={view} setView={setView}>
       {view === 'dashboard' && <DashboardPanel setView={setView} />}
+
       {view === 'pacientes' && <PacientesPanel setView={setView} />}
+
+      {/* NUEVO MÓDULO */}
+      {view === 'nueva-atencion' && <NuevaAtencion />}
+
       {view === 'medicos' && <MedicosPanel />}
+
       {view === 'horarios' && <HorariosPanel />}
+
       {view === 'citas' && <CitasPanel />}
-        {view === 'agenda-semanal' && <AgendaSemanalPanel />}
+
+      {view === 'agenda-semanal' && <AgendaSemanalPanel />}
+
       {view === 'historia-clinica' && <HistoriaClinicaPanel />}
+
       {view === 'plan-tratamiento' && <PlanTratamientoPanel />}
+
       {view === 'tratamientos' && <TratamientosPanel />}
+
       {view === 'pagos' && <PagosPanel />}
 
-
       {view === 'paciente-detalle' && <PacienteDetalle />}
-
     </AdminLayout>
   );
 };
